@@ -40,8 +40,8 @@ Two clarifications on numbering, so references do not dangle:
 | ID | Finding | Class | Verdict | Status | Regression test |
 |----|---------|-------|---------|--------|-----------------|
 | F1 | `srcdoc` + `<meta>` CSP cannot enforce network policy | `[platform]` | CONFIRMED | pending | `f1-network-egress` (needs Electron harness) |
-| F2 | Hash pinning is defeated by an approved remote script domain | `[spec]` | CONFIRMED | partial | `f17` covers directive isolation; `f2-pin-tuple` pending |
-| F3 | Autopoll keyed on `readOnlyHint` lets a server schedule destructive calls | `[spec]` | CONFIRMED | pending | `f3-readonly-hint-is-cosmetic` |
+| F2 | Hash pinning is defeated by an approved remote script domain | `[spec]` | CONFIRMED | **fixed** (residual stated) | `f2-pin-tuple` (20 tests) |
+| F3 | Autopoll keyed on `readOnlyHint` lets a server schedule destructive calls | `[spec]` | CONFIRMED | partial | gate is hint-free + tested; autopoll grant pending P5 |
 | F4 | Replayed cache presents stale data as live; persists secrets to disk | `[analysis]` | CONFIRMED | pending | `f4-cache-staleness` |
 | F5 | Cold-mounting spec-written apps breaks their init assumptions | `[analysis]` | CONCEDE-UNVERIFIED | pending | measurement gate, not a test — see below |
 | F6 | `ui/intent` is a confused deputy | `[analysis]` | CONFIRMED-VARIANT | pending | `f6-intent-provenance` |
@@ -56,14 +56,14 @@ Two clarifications on numbering, so references do not dangle:
 | F15 | Command bar creates a cross-server lethal trifecta | `[analysis]` | CONFIRMED (deferred) | superseded by F18 | see F18 |
 | **F16** | **CSP header injection via server-declared domains** | `[spec]`+`[platform]` | **CONFIRMED (Crit)** | **fixed** | `f16-csp-header-injection` (41 tests) |
 | **F17** | **`form-action`/`base-uri` do not fall back to `default-src`** | `[platform]` | **CONFIRMED (High)** | **fixed** | `f17-csp-fallback-gaps` (14 tests) |
-| **F18** | **`ui/message` + `ui/update-model-context` are model-context writes** | `[spec]` | **CONFIRMED (High)** | pending | `f18-context-quarantine` |
-| **F19** | **`ui/request-display-mode` enables host-chrome spoofing** | `[spec]` | **CONFIRMED (Med-High)** | pending | `f19-fullscreen-spoof` |
-| **F20** | **`ui/open-link` exfiltrates via URL query parameters** | `[spec]` | **CONFIRMED (Med)** | pending | `f20-open-link-confirm` |
-| **F21** | **`resources/subscribe` is not an app→host method** | `[spec]` | **CONFIRMED (Med)** | pending | `f21-subscribe-rejected` |
+| **F18** | **`ui/message` + `ui/update-model-context` are model-context writes** | `[spec]` | **CONFIRMED (High)** | partial | policy fixed + tested; store wiring pending |
+| **F19** | **`ui/request-display-mode` enables host-chrome spoofing** | `[spec]` | **CONFIRMED (Med-High)** | partial | policy fixed + tested; banner UI pending P4 |
+| **F20** | **`ui/open-link` exfiltrates via URL query parameters** | `[spec]` | **CONFIRMED (Med)** | partial | policy fixed + tested; confirm UI pending P4 |
+| **F21** | **`resources/subscribe` is not an app→host method** | `[spec]` | **CONFIRMED (Med)** | **fixed** | in `f18-f25-bridge-policy` |
 | **F22** | **`sizeHint` does not exist; size arrives as a notification** | `[spec]` | **CONFIRMED (Low-Med)** | partial | type corrected; `f22-size-clamp` pending |
-| **F23** | **`permissions` is a typed camera/mic/geo/clipboard set** | `[spec]` | **CONFIRMED (Med)** | pending | `f23-permission-grants` |
+| **F23** | **`permissions` is a typed camera/mic/geo/clipboard set** | `[spec]` | **CONFIRMED (Med)** | partial | capability mapping tested; consent UI pending P4 |
 | **F24** | **CSP `'self'` is inert in an opaque origin** | `[platform]` | **CONFIRMED (Low)** | **accepted-residual** | documented in `cspBuild.ts` |
-| **F25** | **`ui/download-file` fetches host-side, outside the iframe CSP** | `[spec]` | **CONFIRMED (High)** | pending | `f25-download-ssrf` |
+| **F25** | **`ui/download-file` fetches host-side, outside the iframe CSP** | `[spec]` | **CONFIRMED (High)** | **fixed** (links refused) | in `f18-f25-bridge-policy` |
 
 ---
 
@@ -152,3 +152,17 @@ opens with the command bar. That was wrong in one respect: `ui/message` and
 model-context *write* path exists as soon as those methods are honored — which
 this build does, behind grants. F15's binding constraints are therefore v1
 requirements, tracked under F18.
+
+### F25 — a deliberate conformance gap
+
+`ui/download-file` accepts both embedded resources and `ResourceLink`s, and for
+a link the *host* performs the fetch. That fetch happens in the main process,
+outside the iframe entirely, so it is subject to no CSP at all — it bypasses
+F1, F16 and F17 together — and it reaches whatever the host's network position
+can reach, which is a plain SSRF primitive handed to every widget.
+
+v1 accepts inline content only and refuses links outright. This is a knowing
+departure from the protocol, taken because the alternative is granting each
+widget a host-side fetch. If link downloads are needed later, they need their
+own design: an allowlist derived from the widget's approved `connectDomains`,
+private-range blocking, and a size cap — not a call to `fetch`.
