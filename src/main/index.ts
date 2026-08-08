@@ -8,7 +8,7 @@
  *   3. Read the preferences *back* and run the hardening self-check (F11).
  *      Widget frames refuse to exist until this has passed.
  */
-import { app, BrowserWindow, ipcMain, protocol } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, protocol, safeStorage, shell } from 'electron'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import {
@@ -20,6 +20,10 @@ import {
   formatViolations,
   type ObservedRendererState,
 } from './security/preflight.js'
+import { registerAppProtocol } from './protocol/appProtocol.js'
+import { createHost, type Host } from './host.js'
+import type { HostActions } from './bridge/router.js'
+import type { MountRecord } from './bridge/mounts.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -127,11 +131,159 @@ function registerHardeningReportChannel(): void {
   })
 }
 
+/**
+ * Confirmations that must be host-owned.
+ *
+ * These live here rather than in the router because they are the moments a
+ * widget's request becomes an effect on the user's machine, and they need real
+ * host chrome. `checkOpenLink` has already resolved and validated the URL; what
+ * is shown is what will open.
+ */
+function createHostActions(getWindow: () => BrowserWindow | null): HostActions {
+  const confirm = async (message: string, detail: string): Promise<boolean> => {
+    const win = getWindow()
+    const options = {
+      type: 'question' as const,
+      buttons: ['Cancel', 'Continue'],
+      defaultId: 0,
+      cancelId: 0,
+      message,
+      detail,
+      noLink: true,
+    }
+    const { response } = win
+      ? await dialog.showMessageBox(win, options)
+      : await dialog.showMessageBox(options)
+    return response === 1
+  }
+
+  return {
+    async confirmAndOpenLink(url: string, mount: MountRecord): Promise<boolean> {
+      const ok = await confirm('Open this link?', `A widget wants to open:\n\n${url}\n\nWidget: ${mount.widgetId}`)
+      if (ok) await shell.openExternal(url)
+      return ok
+    },
+
+    async confirmAndDownload(embedded, _contents, mount): Promise<boolean> {
+      const summary = embedded.map((e) => `${e.mimeType} (${e.bytes} bytes)`).join('\n')
+      // Writing the file is P4 work; the confirmation gate exists now so the
+      // path is never added without one.
+      return confirm('Save this file?', `A widget wants to save:\n\n${summary}\n\nWidget: ${mount.widgetId}`)
+    },
+
+    async setDisplayMode(mount, mode, requiresHostBanner): Promise<void> {
+      // The banner and dialog-queueing are renderer concerns (F19); main
+      // forwards the decision and the renderer owns the chrome.
+      getWindow()?.webContents.send('host:event', {
+        type: 'display-mode',
+        widgetId: mount.widgetId,
+        mode,
+        requiresHostBanner,
+      })
+    },
+
+    async deliverMessage(mount, params): Promise<void> {
+      getWindow()?.webContents.send('host:event', {
+        type: 'widget-message',
+        widgetId: mount.widgetId,
+        serverId: mount.serverId,
+        params,
+      })
+    },
+  }
+}
+
+/**
+ * Reduce a CSP violation report to the parts worth recording.
+ *
+ * The report body is attacker-influenced — `blocked-uri` is whatever the widget
+ * tried to reach — so it is summarized to a directive plus an origin rather
+ * than stored verbatim. A full URL here would put attacker-chosen text into the
+ * audit log and, later, into the audit viewer (F8, F12).
+ */
+function summarizeCspReport(report: unknown): Record<string, string> {
+  const body = (report as { 'csp-report'?: Record<string, unknown> })?.['csp-report'] ?? report
+  const get = (key: string): string => {
+    const value = (body as Record<string, unknown>)?.[key]
+    return typeof value === 'string' ? value : ''
+  }
+
+  let blockedOrigin = 'unknown'
+  const blocked = get('blocked-uri')
+  if (blocked) {
+    try {
+      blockedOrigin = new URL(blocked).origin
+    } catch {
+      // Keywords like "inline" and "eval" are not URLs; keep the short ones.
+      blockedOrigin = blocked.slice(0, 32)
+    }
+  }
+
+  return { directive: get('effective-directive') || get('violated-directive'), blockedOrigin }
+}
+
+let host: Host | null = null
+
+/**
+ * IPC surface. Every handler that touches a widget goes through the router,
+ * which re-resolves the mount token — the renderer's word for who it is is
+ * never taken.
+ */
+function registerIpc(getWindow: () => BrowserWindow | null): void {
+  ipcMain.handle('bridge:request', async (_event, token: unknown, frame: unknown) => {
+    if (!host) return { ok: false, error: { code: -32603, message: 'host not ready' } }
+    return host.router.handle(token, frame)
+  })
+
+  ipcMain.handle('servers:list', () => {
+    if (!host) return { servers: [], vaultUnavailableReason: 'host not ready' }
+    return {
+      servers: host.store.listServers(),
+      vaultUnavailableReason: host.vaultUnavailableReason,
+    }
+  })
+
+  ipcMain.handle('dashboard:list', () => {
+    void getWindow()
+    return { dashboards: [] }
+  })
+}
+
 app.whenReady().then(() => {
   assertConfiguredHardening()
   registerHardeningReportChannel()
 
+  let mainWindow: BrowserWindow | null = null
+  const getWindow = (): BrowserWindow | null => mainWindow
+
+  host = createHost({
+    userDataPath: app.getPath('userData'),
+    safeStorage,
+    actions: createHostActions(getWindow),
+  })
+
+  if (host.vaultUnavailableReason) {
+    // Not fatal: the shell and audit viewer still work. But no server will
+    // start, because starting one would mean weakening F7 and F4 to do it.
+    console.error(`Vault unavailable — servers will not start.\n  ${host.vaultUnavailableReason}`)
+  }
+
+  // Widget documents with real CSP response headers (F1). Violations are POSTed
+  // back to app://csp-report, which is what makes "the fetch must fail"
+  // observable rather than merely asserted.
+  registerAppProtocol(protocol, host.store, (report) => {
+    host?.store.appendAudit({
+      direction: 'app->host',
+      method: 'csp-violation',
+      paramsRedacted: JSON.stringify(summarizeCspReport(report)),
+      outcome: 'denied',
+    })
+  })
+
+  registerIpc(getWindow)
+
   const win = createDashboardWindow()
+  mainWindow = win
 
   if (process.env.ELECTRON_RENDERER_URL) {
     void win.loadURL(process.env.ELECTRON_RENDERER_URL)

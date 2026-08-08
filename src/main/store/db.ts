@@ -358,6 +358,47 @@ export class Store {
   }
 
   // -------------------------------------------------------------------------
+  // Quarantined model context (F18, and F15's constraints)
+  // -------------------------------------------------------------------------
+
+  quarantineContext(entry: { widgetId: string; serverId: string; content: string }): void {
+    this.#db
+      .prepare(
+        `INSERT INTO quarantined_context (widget_id, server_id, content, received_at, promoted)
+         VALUES (?, ?, ?, ?, 0)`,
+      )
+      .run(entry.widgetId, entry.serverId, entry.content, Date.now())
+  }
+
+  /**
+   * Read quarantined context, always scoped to one server.
+   *
+   * There is deliberately no accessor that returns everything. The whole point
+   * of F15's binding constraints is that content from server X never reaches a
+   * model session that also holds tools for server Y, and an unscoped read is
+   * the natural way for that to happen by accident.
+   */
+  listQuarantinedContext(serverId: string): Array<{ widgetId: string; content: string; receivedAt: number }> {
+    const rows = this.#db
+      .prepare(
+        `SELECT widget_id, content, received_at FROM quarantined_context
+          WHERE server_id = ? AND promoted = 0 ORDER BY received_at DESC`,
+      )
+      .all(serverId) as Array<Record<string, unknown>>
+
+    return rows.map((row) => ({
+      widgetId: String(row.widget_id),
+      content: String(row.content),
+      receivedAt: Number(row.received_at),
+    }))
+  }
+
+  /** Explicit, user-driven promotion. Nothing else sets this flag. */
+  promoteContext(id: number): void {
+    this.#db.prepare('UPDATE quarantined_context SET promoted = 1 WHERE id = ?').run(id)
+  }
+
+  // -------------------------------------------------------------------------
   // Audit (F8, F12)
   // -------------------------------------------------------------------------
 
