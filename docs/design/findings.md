@@ -1,0 +1,138 @@
+# Findings register
+
+One row per finding, with the verdict, what we did about it, and the test that
+keeps it fixed. A finding without a regression test is a finding we are only
+claiming to have fixed.
+
+**Evidence classes.** `[spec]` = MCP Apps extension spec (`io.modelcontextprotocol/ui`,
+ext-apps `specification/2026-01-26`) or the published SDK types. `[platform]` =
+documented web/Electron behavior. `[analysis]` = reasoned, not externally
+verifiable at design stage — these carry an implementation-time regression check
+instead of a citation.
+
+**Status values.** `fixed` = control implemented and tested. `partial` = control
+implemented, coverage incomplete (what is missing is stated). `pending` = accepted,
+not yet built. `accepted-residual` = we are not fixing this, and the reason is
+recorded.
+
+---
+
+## Origin of the numbering
+
+F1–F15 come from the original adversarial review of LLD v1. F16–F25 were found
+by re-reading the published spec and the shipped SDK types against that design;
+several of them defeat mitigations the original review had already marked
+CONFIRMED-and-fixed, which is the reason this register exists as code-adjacent
+documentation rather than a one-time review artifact.
+
+Two clarifications on numbering, so references do not dangle:
+
+- Unbounded `notifications/message` from a view is **not** a separate finding.
+  It is a variant of F10 (flood) and F12 (log growth) and is dispositioned under
+  those two.
+- F25 is `ui/download-file`, which is absent from the frozen 2026-01-26 spec text
+  but present in the shipped SDK (`DOWNLOAD_FILE_METHOD`).
+
+---
+
+## Register
+
+| ID | Finding | Class | Verdict | Status | Regression test |
+|----|---------|-------|---------|--------|-----------------|
+| F1 | `srcdoc` + `<meta>` CSP cannot enforce network policy | `[platform]` | CONFIRMED | pending | `f1-network-egress` (needs Electron harness) |
+| F2 | Hash pinning is defeated by an approved remote script domain | `[spec]` | CONFIRMED | partial | `f17` covers directive isolation; `f2-pin-tuple` pending |
+| F3 | Autopoll keyed on `readOnlyHint` lets a server schedule destructive calls | `[spec]` | CONFIRMED | pending | `f3-readonly-hint-is-cosmetic` |
+| F4 | Replayed cache presents stale data as live; persists secrets to disk | `[analysis]` | CONFIRMED | pending | `f4-cache-staleness` |
+| F5 | Cold-mounting spec-written apps breaks their init assumptions | `[analysis]` | CONCEDE-UNVERIFIED | pending | measurement gate, not a test — see below |
+| F6 | `ui/intent` is a confused deputy | `[analysis]` | CONFIRMED-VARIANT | pending | `f6-intent-provenance` |
+| F7 | `servers.spec` stdio entry is persistent arbitrary code execution | `[analysis]` | CONFIRMED (Crit) | pending | `f7-spec-tamper` |
+| F8 | Tokens and audit params readable by any same-user process | `[analysis]` | CONFIRMED | pending | `f8-audit-redaction` |
+| F9 | `tools/list_changed` swaps schemas under a consented widget (TOCTOU) | `[spec]` | CONFIRMED | pending | `f9-tool-schema-pin` |
+| F10 | Notification flood DoSes the host | `[analysis]` | CONFIRMED-VARIANT | pending | `f10-transport-flood` |
+| F11 | Electron misconfig collapses the sandbox story | `[platform]` | CONCEDE-UNVERIFIED → **enforced** | **fixed** | `f11-sandbox-preflight` (17 tests) |
+| F12 | Audit log grows unbounded; viewer is an injection sink | `[analysis]` | CONFIRMED | pending | `f12-audit-ring`, `f12-viewer-text-only` |
+| F13 | Duplicate subscriptions when one widget is on two dashboards | `[analysis]` | CONFIRMED | pending | `f13-subscription-refcount` |
+| F14 | Host-synthesized calls burn server quota against author intent | — | DEFER | pending | budget chrome, not a test |
+| F15 | Command bar creates a cross-server lethal trifecta | `[analysis]` | CONFIRMED (deferred) | superseded by F18 | see F18 |
+| **F16** | **CSP header injection via server-declared domains** | `[spec]`+`[platform]` | **CONFIRMED (Crit)** | **fixed** | `f16-csp-header-injection` (41 tests) |
+| **F17** | **`form-action`/`base-uri` do not fall back to `default-src`** | `[platform]` | **CONFIRMED (High)** | **fixed** | `f17-csp-fallback-gaps` (14 tests) |
+| **F18** | **`ui/message` + `ui/update-model-context` are model-context writes** | `[spec]` | **CONFIRMED (High)** | pending | `f18-context-quarantine` |
+| **F19** | **`ui/request-display-mode` enables host-chrome spoofing** | `[spec]` | **CONFIRMED (Med-High)** | pending | `f19-fullscreen-spoof` |
+| **F20** | **`ui/open-link` exfiltrates via URL query parameters** | `[spec]` | **CONFIRMED (Med)** | pending | `f20-open-link-confirm` |
+| **F21** | **`resources/subscribe` is not an app→host method** | `[spec]` | **CONFIRMED (Med)** | pending | `f21-subscribe-rejected` |
+| **F22** | **`sizeHint` does not exist; size arrives as a notification** | `[spec]` | **CONFIRMED (Low-Med)** | partial | type corrected; `f22-size-clamp` pending |
+| **F23** | **`permissions` is a typed camera/mic/geo/clipboard set** | `[spec]` | **CONFIRMED (Med)** | pending | `f23-permission-grants` |
+| **F24** | **CSP `'self'` is inert in an opaque origin** | `[platform]` | **CONFIRMED (Low)** | **accepted-residual** | documented in `cspBuild.ts` |
+| **F25** | **`ui/download-file` fetches host-side, outside the iframe CSP** | `[spec]` | **CONFIRMED (High)** | pending | `f25-download-ssrf` |
+
+---
+
+## Notes on the ones that need more than a table row
+
+### F5 — the cold-mount gate (unresolved by design)
+
+This is the biggest *product* risk and it cannot be settled by reasoning. The
+dashboard inverts the MCP Apps lifecycle: chat hosts render a view *after* a tool
+result exists, and we need views to render on mount, before the user has invoked
+anything. Cold mount works by synthesizing `ui/notifications/tool-input` and
+`ui/notifications/tool-result` from `result_cache` at handshake time.
+
+Whether real published servers tolerate that is an empirical question.
+
+**Gate:** measure against a sample of public MCP Apps servers at the end of P2.
+- **≥70% render usefully from a cached-result init** → proceed; the scheduler
+  ladder is the primary surface.
+- **<70%** → the generic schema-derived widget becomes the primary surface and
+  the scheduler ladder is descoped.
+
+Record the measured number here before P5 begins. Do not proceed on impression.
+
+**Measured:** _not yet run._
+
+### F16 — why this one is Critical
+
+`_meta.ui.csp.*Domains` are strings chosen by the server author. They were
+destined for a `Content-Security-Policy` response header. That is precisely the
+shape of Electron advisory GHSA-4p4r-m79c-wq3v (header injection in custom
+protocol handlers).
+
+It matters more than its own blast radius because F1's fix ("serve real CSP
+headers from an `app://` handler") and F2's fix ("pin the approved CSP") both
+reduce to *the header says so*. An attacker who can edit the header defeats both
+without touching either mechanism.
+
+Control: `src/main/security/cspDomain.ts` parses each declared source into
+components and rebuilds a canonical string. No server-supplied string is ever
+interpolated. `cspBuild.ts` re-asserts canonicality at emit time, so the
+guarantee survives a future loosening of the parser.
+
+The test bar is stricter than "the attack is neutralized": for every payload, the
+emitted header must be **byte-identical** to the header emitted when the server
+declares nothing at all.
+
+### F24 — accepted residual, stated plainly
+
+A widget iframe carries `sandbox="allow-scripts"` and never `allow-same-origin`,
+so its origin is opaque and CSP `'self'` matches nothing. The spec's default
+`script-src 'self' 'unsafe-inline'` therefore runs entirely on `'unsafe-inline'`.
+
+Consequence: widget HTML must be fully self-contained, and nonce/hash hardening
+is unavailable to us. Buying it would mean granting `allow-same-origin`, which
+would give the widget a real origin and defeat the containment the sandbox
+exists to provide. We keep the opaque origin and accept inline script.
+
+### F7 — the honest limit
+
+The `servers.spec` HMAC raises the cost of installing an implant by editing the
+database directly. It is not a boundary against a fully compromised user account:
+malware that can read the OS keychain can forge the MAC. Stated so the control is
+not mistaken for a guarantee.
+
+### F15 → F18
+
+The original review deferred the lethal-trifecta surface on the grounds that it
+opens with the command bar. That was wrong in one respect: `ui/message` and
+`ui/update-model-context` are app→host methods in the shipped protocol, so the
+model-context *write* path exists as soon as those methods are honored — which
+this build does, behind grants. F15's binding constraints are therefore v1
+requirements, tracked under F18.
