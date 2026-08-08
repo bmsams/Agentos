@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      # F11: the hardening self-check runs at boot, but a boot-time check only
+      # protects users who boot. This asserts statically that nobody has
+      # weakened the required renderer configuration in source, so the failure
+      # lands on the PR that causes it rather than on someone's machine.
+      - name: Assert renderer hardening config
+        run: node scripts/assert-hardening.mjs
+
+      # Boots the real app and asserts the renderer reports a hardened context.
+      # Note what this does and does not prove: it verifies the
+      # webPreferences.sandbox flag reached the renderer, not that Chromium's
+      # OS-level sandbox is active — CI runs as root and must pass --no-sandbox,
+      # which disables the latter. See docs/design/findings.md (F11).
+      - name: Smoke boot
+        run: xvfb-run -a npm run smoke -- --no-sandbox

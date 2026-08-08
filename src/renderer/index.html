@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      CSP for the *host* renderer, as defense in depth (F12).
+
+      This is not the widget policy — widgets are served from app:// with real
+      response headers, because a <meta> CSP cannot express the directives that
+      matter and applies only after parsing begins (F1). This one exists so that
+      a bug in the audit viewer or consent sheet has a second thing to get past.
+
+      frame-src app: is what lets the shell mount widget documents at all.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src app:; form-action 'none'; base-uri 'none'; object-src 'none'"
+    />
+    <title>MCP Dashboard</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./src/main.tsx"></script>
+  </body>
+</html>

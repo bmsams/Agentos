@@ -22,6 +22,10 @@ export default defineConfig({
     build: {
       rollupOptions: {
         input: { index: resolve('src/preload/index.ts') },
+        // A sandboxed renderer cannot load an ESM preload, and sandbox:true is
+        // non-negotiable here (F11). Force CommonJS with a .js extension so the
+        // path main/index.ts loads actually exists.
+        output: { format: 'cjs', entryFileNames: '[name].js' },
       },
     },
     resolve: {

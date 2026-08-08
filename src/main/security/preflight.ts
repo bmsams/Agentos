@@ -138,39 +138,117 @@ export function formatViolations(violations: HardeningViolation[]): string {
 }
 
 // ---------------------------------------------------------------------------
-// Process-wide latch
+// Side two: what the renderer actually got
 // ---------------------------------------------------------------------------
 
-let verdict: HardeningResult | null = null
-
-/** Records the result of the boot-time check. Called once, from main. */
-export function recordHardeningVerdict(result: HardeningResult): void {
-  verdict = result
+/**
+ * The renderer's report on its own execution context.
+ *
+ * Electron 43 removed `webContents.getLastWebPreferences()`, so there is no way
+ * to read the effective preferences back from the main process. That turns out
+ * to be the better design forced on us: asserting the object we passed in only
+ * proves we can read our own literal, whereas these values are observed from
+ * inside the renderer and describe what it is really running under.
+ *
+ * This is a check against *misconfiguration*, not against a hostile renderer —
+ * a renderer that can forge this report has already escaped the thing the
+ * report describes.
+ */
+export interface ObservedRendererState {
+  /** `process.sandboxed` in the preload. */
+  sandboxed: boolean
+  /** `process.contextIsolated` in the preload. */
+  contextIsolated: boolean
+  /** Whether CommonJS `require` is reachable from the isolated world. */
+  nodeReachable: boolean
 }
 
-/** For tests, which need to exercise both sides of the latch. */
+export function evaluateObservedRenderer(observed: ObservedRendererState): HardeningResult {
+  const violations: HardeningViolation[] = []
+
+  if (!observed.sandboxed) {
+    violations.push({
+      setting: 'process.sandboxed',
+      expected: 'true',
+      actual: observed.sandboxed,
+      rationale: 'The renderer reports it is not sandboxed, whatever the window was configured with.',
+    })
+  }
+  if (!observed.contextIsolated) {
+    violations.push({
+      setting: 'process.contextIsolated',
+      expected: 'true',
+      actual: observed.contextIsolated,
+      rationale: 'The renderer reports no context isolation; the preload world is reachable from page script.',
+    })
+  }
+  if (observed.nodeReachable) {
+    violations.push({
+      setting: 'require',
+      expected: 'unreachable',
+      actual: 'reachable',
+      rationale: 'Node is reachable from the renderer, which makes every other control decorative.',
+    })
+  }
+
+  return { ok: violations.length === 0, violations }
+}
+
+// ---------------------------------------------------------------------------
+// Process-wide latch — both sides must pass
+// ---------------------------------------------------------------------------
+
+let configuredVerdict: HardeningResult | null = null
+let observedVerdict: HardeningResult | null = null
+
+/** What main asked Electron for. Catches a regression in our own config. */
+export function recordConfiguredVerdict(result: HardeningResult): void {
+  configuredVerdict = result
+}
+
+/** What the renderer reports it received. Catches Electron doing otherwise. */
+export function recordObservedVerdict(result: HardeningResult): void {
+  observedVerdict = result
+}
+
+/** For tests, which need to exercise every corner of the latch. */
 export function resetHardeningVerdict(): void {
-  verdict = null
+  configuredVerdict = null
+  observedVerdict = null
 }
 
 export function isHardeningVerified(): boolean {
-  return verdict?.ok === true
+  return configuredVerdict?.ok === true && observedVerdict?.ok === true
 }
 
 /**
  * Gate for every path that creates or mounts a widget frame.
  *
- * Throws when the check has not run, not only when it has failed — an
+ * Throws when either check has not run, not only when one has failed — an
  * unverified host is treated exactly like a misconfigured one, so that
- * forgetting to wire the check cannot silently open the sandbox.
+ * forgetting to wire a check cannot silently open the sandbox. In particular,
+ * widget frames stay refused during the window between window creation and the
+ * renderer's report arriving.
  */
 export function assertWidgetFramesAllowed(): void {
-  if (verdict === null) {
+  if (configuredVerdict === null) {
     throw new Error(
-      'Refusing to create a widget frame: renderer hardening self-check has not run (F11).',
+      'Refusing to create a widget frame: the configured-hardening check has not run (F11).',
     )
   }
-  if (!verdict.ok) {
-    throw new Error(`Refusing to create a widget frame.\n${formatViolations(verdict.violations)}`)
+  if (!configuredVerdict.ok) {
+    throw new Error(
+      `Refusing to create a widget frame.\n${formatViolations(configuredVerdict.violations)}`,
+    )
+  }
+  if (observedVerdict === null) {
+    throw new Error(
+      'Refusing to create a widget frame: the renderer has not yet reported its hardening state (F11).',
+    )
+  }
+  if (!observedVerdict.ok) {
+    throw new Error(
+      `Refusing to create a widget frame.\n${formatViolations(observedVerdict.violations)}`,
+    )
   }
 }

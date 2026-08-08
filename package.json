@@ -17,7 +17,9 @@
     "lint": "eslint . --ext .ts,.tsx",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:attacks": "vitest run test/attacks"
+    "test:attacks": "vitest run test/attacks",
+    "smoke": "npm run build && AGENTOS_SMOKE=1 electron out/main/index.js",
+    "verify": "npm run typecheck && npm test && node scripts/assert-hardening.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^1.7.5",

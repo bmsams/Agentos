@@ -10,12 +10,27 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import {
   evaluateHardening,
-  recordHardeningVerdict,
+  evaluateObservedRenderer,
+  recordConfiguredVerdict,
+  recordObservedVerdict,
   resetHardeningVerdict,
   assertWidgetFramesAllowed,
   isHardeningVerified,
   type InspectedWebPreferences,
+  type ObservedRendererState,
 } from '../../src/main/security/preflight.js'
+
+const OBSERVED_GOOD: ObservedRendererState = {
+  sandboxed: true,
+  contextIsolated: true,
+  nodeReachable: false,
+}
+
+/** Put the latch in the fully-verified state. */
+function verifyBothSides(): void {
+  recordConfiguredVerdict(evaluateHardening(GOOD))
+  recordObservedVerdict(evaluateObservedRenderer(OBSERVED_GOOD))
+}
 
 const GOOD: InspectedWebPreferences = {
   sandbox: true,
@@ -67,24 +82,60 @@ describe('F11: each unsafe setting is caught', () => {
   })
 })
 
+describe('F11: the renderer must prove what it actually got', () => {
+  it('accepts a correctly hardened context', () => {
+    expect(evaluateObservedRenderer(OBSERVED_GOOD).ok).toBe(true)
+  })
+
+  it.each<[keyof ObservedRendererState, boolean]>([
+    ['sandboxed', false],
+    ['contextIsolated', false],
+    ['nodeReachable', true],
+  ])('rejects a renderer reporting %s = %s', (field, value) => {
+    const result = evaluateObservedRenderer({ ...OBSERVED_GOOD, [field]: value })
+    expect(result.ok).toBe(false)
+  })
+
+  it('catches a renderer that is unhardened despite a correct config', () => {
+    // The case the two-sided check exists for: we asked for the right thing
+    // and did not get it. A one-sided check that only reads back our own
+    // literal would call this a pass.
+    recordConfiguredVerdict(evaluateHardening(GOOD))
+    recordObservedVerdict(evaluateObservedRenderer({ ...OBSERVED_GOOD, sandboxed: false }))
+
+    expect(isHardeningVerified()).toBe(false)
+    expect(() => assertWidgetFramesAllowed()).toThrow(/process\.sandboxed/)
+  })
+})
+
 describe('F11: the latch gates widget frames', () => {
-  it('refuses widget frames when the check has never run', () => {
+  it('refuses widget frames when neither check has run', () => {
     expect(isHardeningVerified()).toBe(false)
     expect(() => assertWidgetFramesAllowed()).toThrow(/has not run/)
   })
 
-  it('refuses widget frames when the check failed', () => {
-    recordHardeningVerdict(evaluateHardening({ ...GOOD, sandbox: false }))
+  it('refuses widget frames while the renderer report is still outstanding', () => {
+    // The window between window creation and the report arriving is closed,
+    // not treated optimistically.
+    recordConfiguredVerdict(evaluateHardening(GOOD))
+    expect(isHardeningVerified()).toBe(false)
+    expect(() => assertWidgetFramesAllowed()).toThrow(/has not yet reported/)
+  })
+
+  it('refuses widget frames when the configured check failed', () => {
+    recordConfiguredVerdict(evaluateHardening({ ...GOOD, sandbox: false }))
+    recordObservedVerdict(evaluateObservedRenderer(OBSERVED_GOOD))
     expect(() => assertWidgetFramesAllowed()).toThrow(/Refusing to create a widget frame/)
   })
 
   it('names the offending setting in the failure, so the fix is obvious', () => {
-    recordHardeningVerdict(evaluateHardening({ ...GOOD, contextIsolation: false }))
+    recordConfiguredVerdict(evaluateHardening({ ...GOOD, contextIsolation: false }))
+    recordObservedVerdict(evaluateObservedRenderer(OBSERVED_GOOD))
     expect(() => assertWidgetFramesAllowed()).toThrow(/contextIsolation/)
   })
 
-  it('allows widget frames only after a passing check', () => {
-    recordHardeningVerdict(evaluateHardening(GOOD))
+  it('allows widget frames only once both sides pass', () => {
+    verifyBothSides()
     expect(isHardeningVerified()).toBe(true)
     expect(() => assertWidgetFramesAllowed()).not.toThrow()
   })

@@ -110,6 +110,22 @@ The test bar is stricter than "the attack is neutralized": for every payload, th
 emitted header must be **byte-identical** to the header emitted when the server
 declares nothing at all.
 
+### F11 — what the smoke test does and does not prove
+
+`npm run smoke` boots the real app and asserts the renderer reports
+`sandboxed: true, contextIsolated: true, nodeReachable: false`, and that the
+latch consequently allows widget frames. That covers the two things the review
+actually complained about: a config that drifts, and a check that never runs.
+
+It does **not** prove Chromium's OS-level sandbox is active. CI and this
+development container run as root, where Electron requires `--no-sandbox` to
+start at all — which disables the browser-process sandbox while leaving the
+renderer's `webPreferences.sandbox` flag (and therefore `process.sandboxed`)
+true. The two are different mechanisms and only the second is under test here.
+
+Verifying the OS sandbox needs a non-root runner. Until that exists, treat the
+OS-sandbox layer as unverified rather than assuming the green check covers it.
+
 ### F24 — accepted residual, stated plainly
 
 A widget iframe carries `sandbox="allow-scripts"` and never `allow-same-origin`,
