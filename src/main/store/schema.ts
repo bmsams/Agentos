@@ -41,15 +41,30 @@ export const MIGRATIONS: Migration[] = [
         created_at   INTEGER NOT NULL
       );
 
+      -- Content-addressed widget bytes.
+      --
+      -- This table is append-only and immutable by construction: the key IS the
+      -- hash of the value, so "update the bytes at this hash" is not an
+      -- expressible operation. That property is what actually enforces F2.
+      -- An earlier revision kept the blob in widget_descriptors and updated it
+      -- on rediscovery, which meant a republished document kept the approved
+      -- hash's URL working while serving the new bytes — the approval check
+      -- passed and the user got the swapped payload. Storing content by hash
+      -- removes the possibility rather than guarding against it.
+      CREATE TABLE widget_html (
+        html_hash  TEXT PRIMARY KEY,
+        bytes      BLOB NOT NULL,
+        first_seen INTEGER NOT NULL
+      );
+
       CREATE TABLE widget_descriptors (
         id            TEXT PRIMARY KEY,
         server_id     TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
         tool_name     TEXT NOT NULL,
         resource_uri  TEXT NOT NULL,
-        -- The bytes served at app://widget/{html_hash}. Pinned content is served
-        -- from here, never re-fetched, so a post-consent swap cannot reach a
-        -- mounted widget (F2).
-        html          BLOB,
+        -- The hash the server currently publishes. Compared against
+        -- widget_approvals.approved_html_hash to detect a change; never used
+        -- to decide what to serve.
         html_hash     TEXT NOT NULL,
         csp           TEXT NOT NULL DEFAULT '{}',
         permissions   TEXT NOT NULL DEFAULT '{}',

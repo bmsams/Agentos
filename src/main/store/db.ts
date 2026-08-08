@@ -196,6 +196,134 @@ export class Store {
   }
 
   // -------------------------------------------------------------------------
+  // Widgets and approvals
+  // -------------------------------------------------------------------------
+
+  upsertWidget(widget: {
+    id: string
+    serverId: string
+    toolName: string
+    resourceUri: string
+    html: Uint8Array
+    htmlHash: string
+    csp: unknown
+    permissions: unknown
+    prefersBorder?: boolean
+  }): void {
+    // Bytes go to the content-addressed table. INSERT OR IGNORE, never UPDATE:
+    // a row here can only ever hold the bytes whose hash is its key, so
+    // rediscovery adds a new row rather than mutating an approved one (F2).
+    this.#db
+      .prepare('INSERT OR IGNORE INTO widget_html (html_hash, bytes, first_seen) VALUES (?, ?, ?)')
+      .run(widget.htmlHash, widget.html, Date.now())
+
+    this.#db
+      .prepare(
+        `INSERT INTO widget_descriptors
+           (id, server_id, tool_name, resource_uri, html_hash, csp, permissions, prefers_border, discovered_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(server_id, tool_name, resource_uri) DO UPDATE SET
+           html_hash = excluded.html_hash,
+           csp = excluded.csp,
+           permissions = excluded.permissions,
+           prefers_border = excluded.prefers_border`,
+      )
+      .run(
+        widget.id,
+        widget.serverId,
+        widget.toolName,
+        widget.resourceUri,
+        widget.htmlHash,
+        JSON.stringify(widget.csp ?? {}),
+        JSON.stringify(widget.permissions ?? {}),
+        widget.prefersBorder ? 1 : 0,
+        Date.now(),
+      )
+  }
+
+  getWidget(id: string): Record<string, unknown> | null {
+    return (
+      (this.#db.prepare('SELECT * FROM widget_descriptors WHERE id = ?').get(id) as
+        | Record<string, unknown>
+        | undefined) ?? null
+    )
+  }
+
+  /**
+   * Find an approved widget by the hash in an `app://widget/{hash}` URL.
+   *
+   * Three joins, each doing one job: the approval proves the user agreed to
+   * this hash, the descriptor proves the widget is still live, and
+   * `widget_html` supplies the bytes — addressed by the *approved* hash, not by
+   * whatever the descriptor currently points at.
+   *
+   * That last distinction is the whole of F2. Reading bytes from the descriptor
+   * would mean a republished document served new content under the approved
+   * hash's URL, passing the approval check and delivering the swap.
+   */
+  getApprovedWidgetByHash(hash: string): {
+    widgetId: string
+    html: Uint8Array
+    approvedCsp: string
+  } | null {
+    const row = this.#db
+      .prepare(
+        `SELECT d.id AS widget_id, h.bytes AS bytes, a.approved_csp AS approved_csp
+           FROM widget_approvals a
+           JOIN widget_descriptors d ON d.id = a.widget_id
+           JOIN widget_html h ON h.html_hash = a.approved_html_hash
+          WHERE a.approved_html_hash = ? AND d.revoked = 0`,
+      )
+      .get(hash) as Record<string, unknown> | undefined
+
+    if (!row || row.bytes == null) return null
+    return {
+      widgetId: String(row.widget_id),
+      html: row.bytes as Uint8Array,
+      approvedCsp: String(row.approved_csp),
+    }
+  }
+
+  /** Mark a widget revoked; its bytes stop being served immediately. */
+  revokeWidget(widgetId: string): void {
+    this.#db.prepare('UPDATE widget_descriptors SET revoked = 1 WHERE id = ?').run(widgetId)
+  }
+
+  approveWidget(approval: {
+    widgetId: string
+    approvedHtmlHash: string
+    approvedCsp: unknown
+    approvedToolSchemaHashes?: Record<string, string>
+  }): void {
+    this.#db
+      .prepare(
+        `INSERT INTO widget_approvals
+           (widget_id, approved_html_hash, approved_csp, approved_tool_schema_hashes, approved_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(widget_id) DO UPDATE SET
+           approved_html_hash = excluded.approved_html_hash,
+           approved_csp = excluded.approved_csp,
+           approved_tool_schema_hashes = excluded.approved_tool_schema_hashes,
+           approved_at = excluded.approved_at`,
+      )
+      .run(
+        approval.widgetId,
+        approval.approvedHtmlHash,
+        JSON.stringify(approval.approvedCsp ?? {}),
+        JSON.stringify(approval.approvedToolSchemaHashes ?? {}),
+        Date.now(),
+      )
+  }
+
+  getApproval(widgetId: string): Record<string, unknown> | null {
+    return (
+      (this.#db.prepare('SELECT * FROM widget_approvals WHERE widget_id = ?').get(widgetId) as
+        | Record<string, unknown>
+        | undefined) ?? null
+    )
+  }
+
+  // -------------------------------------------------------------------------
   // Grants
   // -------------------------------------------------------------------------
 
