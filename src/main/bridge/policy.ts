@@ -34,6 +34,7 @@ export const ALLOWED_METHODS = new Set([
   'tools/call',
   'resources/read',
   'notifications/message',
+  'ui/notifications/size-changed',
   'ping',
 ])
 

@@ -14,6 +14,7 @@ export default defineConfig({
           // no test-only mode, and the seams the harness uses (a vault
           // override, direct store approval) stay unreachable from the app.
           e2e: resolve('test/e2e/harness.ts'),
+          'measure-f5': resolve('test/e2e/measure-f5.ts'),
         },
       },
     },

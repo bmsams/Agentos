@@ -20,7 +20,8 @@
     "test:attacks": "vitest run test/attacks",
     "smoke": "npm run build && AGENTOS_SMOKE=1 electron out/main/index.js",
     "verify": "npm run typecheck && npm test && node scripts/assert-hardening.mjs",
-    "test:e2e": "npm run build && xvfb-run -a electron out/main/e2e.js --no-sandbox"
+    "test:e2e": "npm run build && xvfb-run -a electron out/main/e2e.js --no-sandbox",
+    "measure:f5": "npm run build && xvfb-run -a electron out/main/measure-f5.js --no-sandbox"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^1.7.5",

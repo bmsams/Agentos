@@ -102,7 +102,58 @@ could have been fatal to the whole design.
 is a separate question, and the one the ≥70% gate is about. See the sampling
 note below.
 
-**Measured against published servers:** _not yet run._
+**Measured against published servers:** _not run — see the sampling and
+instrument notes below._
+
+### F5 — the measurement instrument, and why no number is published
+
+`scripts/compare-f5.mjs` + `test/e2e/measure-f5.ts` point the real host at any
+stdio MCP Apps server, discover its widgets, approve and mount each one, and
+compare reported height with and without a replayed cached result. The
+differential design is deliberate: an absolute height threshold does not work,
+and the first attempt proved it by scoring the negative control — a view that
+renders nothing on purpose — as "useful" at 178px, because a document's own
+chrome clears any fixed bar.
+
+**The instrument is not yet trustworthy, so no percentage is recorded.** Against
+the four-pattern corpus it produced baselines *higher* than the cold-mount runs
+(`handler_before_connect`: 692 baseline vs 578 with) and figures that moved
+between runs. Since the e2e independently shows that same pattern receiving and
+rendering the replayed result, a reading of "0% useful" is an artifact of the
+proxy metric, not a fact about cold mount.
+
+The likely cause is that all widgets are mounted into one window, so each
+iframe's `max-content` height depends on a grid width that reflows as siblings
+mount, and the host's 100 ms size rate-limit (F22) can capture an intermediate
+value. What would fix it: mount one widget per fixed-size window, wait for the
+reported height to settle rather than sampling once, or have corpus views report
+through a granted tool the way `fixtures/widget/view.ts` does — which is exactly
+why that fixture reports that way and does not rely on height at all.
+
+Recording this rather than publishing the number is the point. A percentage over
+a corpus of four, produced by an instrument that contradicts a direct
+measurement, would look like evidence and function as noise.
+
+### F5 — sampling: why the published-server corpus is thin
+
+An npm survey (`mcp-apps`, `mcp apps ui`, `modelcontextprotocol ui`) returns
+almost no runnable, credential-free MCP Apps servers:
+
+| Candidate | Excluded because |
+|---|---|
+| `sunpeak` | Framework + inspector. Its CLI requires an existing Sunpeak project; no standalone server. |
+| `skybridge` | Framework for building apps, not a server. |
+| `@json-render/mcp` | Library — no `bin`, integrates into a host server. |
+| `@n8n/mcp-apps` | Library of UI resources + helpers for n8n. |
+| `mcp-apps-ui` | Copy-paste HTML components. No server, no MCP dependency. |
+| `@developmentseed/mcp-view` | View-side bridge, not a server. |
+| `@kajidog/mcp-datadog-logs` | Real server with widgets, but requires Datadog credentials. |
+| `@modelcontextprotocol/inspector` | Debugging tool, not a widget-bearing server. |
+
+So the honest position: the ≥70% gate cannot be evaluated today for want of a
+population, not for want of a tool. When published servers exist, the tool takes
+a command line and prints per-widget verdicts — but its instrument needs the fix
+above first.
 
 ### F16 — why this one is Critical
 

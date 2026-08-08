@@ -110,6 +110,11 @@ export async function attachBridge(
   bridge.onrequestdisplaymode = async (params) =>
     (await forward(token, 'ui/request-display-mode', params)) as never
 
+  // The host owns layout, so a reported size is a request it clamps (F22).
+  bridge.onsizechange = (params) => {
+    void forward(token, 'ui/notifications/size-changed', params).catch(() => undefined)
+  }
+
   bridge.onloggingmessage = (params) => {
     // Counted against the widget's rate budget in main, then dropped (F10/F12).
     void forward(token, 'notifications/message', params).catch(() => undefined)

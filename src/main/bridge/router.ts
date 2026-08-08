@@ -36,6 +36,7 @@ import type { MountRegistry, MountRecord } from './mounts.js'
 import type { Store } from '../store/db.js'
 import type { SessionManager } from '../mcp/sessionManager.js'
 import type { ResultCache } from '../resultCache.js'
+import type { TelemetryRegistry } from '../telemetry.js'
 
 export interface BridgeFrame {
   method: string
@@ -72,6 +73,7 @@ export class BridgeRouter {
   readonly #actions: HostActions
   readonly #bucket: TokenBucket
   readonly #results: ResultCache | undefined
+  readonly #telemetry: TelemetryRegistry | undefined
 
   constructor(
     mounts: MountRegistry,
@@ -80,6 +82,7 @@ export class BridgeRouter {
     actions: HostActions,
     bucket = new TokenBucket(),
     results?: ResultCache,
+    telemetry?: TelemetryRegistry,
   ) {
     this.#mounts = mounts
     this.#sessions = sessions
@@ -87,6 +90,7 @@ export class BridgeRouter {
     this.#actions = actions
     this.#bucket = bucket
     this.#results = results
+    this.#telemetry = telemetry
   }
 
   async handle(token: unknown, frame: unknown): Promise<BridgeResult> {
@@ -106,6 +110,10 @@ export class BridgeRouter {
       return this.#deny(mount, 'malformed', undefined, 'malformed frame', PERMISSION_DENIED)
     }
     const { method, params } = frame as BridgeFrame
+
+    // Any frame proves the view completed its handshake; nothing can be sent
+    // before `ui/initialize` resolves.
+    this.#telemetry?.noteFrame(mount.widgetId)
 
     const allowed = checkMethodAllowed(method)
     if (!allowed.allow) return this.#deny(mount, method, params, allowed.reason, allowed.code)
@@ -195,6 +203,14 @@ export class BridgeRouter {
 
         await this.#actions.setDisplayMode(mount, decision.value.mode, decision.value.requiresHostBanner)
         return this.#ok(mount, method, params, { mode: decision.value.mode })
+      }
+
+      case 'ui/notifications/size-changed': {
+        // Clamped and rate-limited in the registry (F22). A view driving the
+        // grid by spamming resizes gets its notifications dropped, not honored.
+        const size = params as { width?: unknown; height?: unknown } | undefined
+        this.#telemetry?.noteSize(mount.widgetId, size?.width, size?.height)
+        return this.#ok(mount, method, params, {})
       }
 
       case 'notifications/message':
