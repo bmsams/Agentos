@@ -24,6 +24,18 @@ import type { Session } from '../mcp/sessionManager.js'
 
 export const UI_MIME_TYPE = 'text/html;profile=mcp-app'
 
+/** `_meta.ui` as it appears on a UI *resource* (not on a tool). */
+export interface UiResourceMeta {
+  csp?: unknown
+  permissions?: unknown
+  prefersBorder?: unknown
+}
+
+interface UiResource {
+  html: string
+  meta: UiResourceMeta | undefined
+}
+
 export interface DiscoveredWidget {
   id: string
   serverId: string
@@ -96,28 +108,27 @@ export class WidgetRegistry {
         continue
       }
 
-      let html: string
+      let resource: UiResource
       try {
-        html = await this.#readUiResource(session, resourceUri)
+        resource = await this.#readUiResource(session, resourceUri)
       } catch (error) {
         report.skipped.push({ toolName: tool.name, reason: `resource read failed: ${String(error)}` })
         continue
       }
 
       const id = widgetId(session.serverId, tool.name, resourceUri)
-      const htmlHash = hashHtml(html)
-      const meta = (tool._meta as { ui?: { csp?: unknown; permissions?: unknown; prefersBorder?: unknown } })?.ui
+      const htmlHash = hashHtml(resource.html)
 
       this.#store.upsertWidget({
         id,
         serverId: session.serverId,
         toolName: tool.name,
         resourceUri,
-        html: Buffer.from(html, 'utf8'),
+        html: Buffer.from(resource.html, 'utf8'),
         htmlHash,
-        csp: meta?.csp ?? {},
-        permissions: meta?.permissions ?? {},
-        prefersBorder: meta?.prefersBorder === true,
+        csp: resource.meta?.csp ?? {},
+        permissions: resource.meta?.permissions ?? {},
+        prefersBorder: resource.meta?.prefersBorder === true,
       })
 
       const approval = this.#store.getApproval(id)
@@ -136,13 +147,20 @@ export class WidgetRegistry {
   }
 
   /**
-   * Read a `ui://` resource and return its HTML.
+   * Read a `ui://` resource, returning its HTML and its UI metadata.
+   *
+   * The metadata source matters and is easy to get wrong: per spec, `csp`,
+   * `permissions` and `prefersBorder` belong to the **resource**, while
+   * `resourceUri` and `visibility` belong to the **tool**. Reading the CSP off
+   * the tool yields an empty declaration for every well-formed server — the
+   * widget then works, so the mistake presents as "no server uses CSP" rather
+   * than as a failure.
    *
    * Contents arrive as `text` or base64 `blob`. The MIME type is checked
-   * loosely — servers in the wild vary on parameter spelling — but the `ui://`
-   * scheme is required, since that is what the spec actually mandates.
+   * loosely, since servers vary on parameter spelling, but the `ui://` scheme
+   * is required because the spec mandates it.
    */
-  async #readUiResource(session: Session, resourceUri: string): Promise<string> {
+  async #readUiResource(session: Session, resourceUri: string): Promise<UiResource> {
     if (!resourceUri.startsWith('ui://')) throw new Error('not a ui:// resource')
 
     const result = await session.client.readResource({ uri: resourceUri })
@@ -151,11 +169,20 @@ export class WidgetRegistry {
     for (const entry of contents) {
       // The SDK types this as a union of text-bearing and blob-bearing shapes,
       // so narrow through a record rather than reaching for both members.
-      const record = entry as { mimeType?: unknown; text?: unknown; blob?: unknown }
+      const record = entry as { mimeType?: unknown; text?: unknown; blob?: unknown; _meta?: unknown }
       const mime = typeof record.mimeType === 'string' ? record.mimeType : ''
       if (mime && !mime.startsWith('text/html')) continue
-      if (typeof record.text === 'string') return record.text
-      if (typeof record.blob === 'string') return Buffer.from(record.blob, 'base64').toString('utf8')
+
+      // Prefer the content entry's own metadata, falling back to the
+      // result-level one — servers place it in both positions in practice.
+      const meta =
+        (record._meta as { ui?: UiResourceMeta } | undefined)?.ui ??
+        (result._meta as { ui?: UiResourceMeta } | undefined)?.ui
+
+      if (typeof record.text === 'string') return { html: record.text, meta }
+      if (typeof record.blob === 'string') {
+        return { html: Buffer.from(record.blob, 'base64').toString('utf8'), meta }
+      }
     }
 
     throw new Error(`no ${UI_MIME_TYPE} content in ${resourceUri}`)

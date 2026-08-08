@@ -39,14 +39,14 @@ Two clarifications on numbering, so references do not dangle:
 
 | ID | Finding | Class | Verdict | Status | Regression test |
 |----|---------|-------|---------|--------|-----------------|
-| F1 | `srcdoc` + `<meta>` CSP cannot enforce network policy | `[platform]` | CONFIRMED | pending | `f1-network-egress` (needs Electron harness) |
+| F1 | `srcdoc` + `<meta>` CSP cannot enforce network policy | `[platform]` | CONFIRMED | **fixed (live)** | `e2e/harness` — real iframe, real violation report |
 | F2 | Hash pinning is defeated by an approved remote script domain | `[spec]` | CONFIRMED | **fixed** (residual stated) | `f2-pin-tuple` (20 tests) |
 | F3 | Autopoll keyed on `readOnlyHint` lets a server schedule destructive calls | `[spec]` | CONFIRMED | partial | gate is hint-free + tested; autopoll grant pending P5 |
 | F4 | Replayed cache presents stale data as live; persists secrets to disk | `[analysis]` | CONFIRMED | pending | `f4-cache-staleness` |
 | F5 | Cold-mounting spec-written apps breaks their init assumptions | `[analysis]` | CONCEDE-UNVERIFIED | pending | measurement gate, not a test — see below |
 | F6 | `ui/intent` is a confused deputy | `[analysis]` | CONFIRMED-VARIANT | pending | `f6-intent-provenance` |
 | F7 | `servers.spec` stdio entry is persistent arbitrary code execution | `[analysis]` | CONFIRMED (Crit) | **fixed** | `f7-spec-tamper` (17 tests) |
-| F8 | Tokens and audit params readable by any same-user process | `[analysis]` | CONFIRMED | partial | keys are vault-only; `f8-audit-redaction` pending |
+| F8 | Tokens and audit params readable by any same-user process | `[analysis]` | CONFIRMED | **fixed** | `f8-audit-redaction` (17 tests) |
 | F9 | `tools/list_changed` swaps schemas under a consented widget (TOCTOU) | `[spec]` | CONFIRMED | pending | `f9-tool-schema-pin` |
 | F10 | Notification flood DoSes the host | `[analysis]` | CONFIRMED-VARIANT | pending | `f10-transport-flood` |
 | F11 | Electron misconfig collapses the sandbox story | `[platform]` | CONCEDE-UNVERIFIED → **enforced** | **fixed** | `f11-sandbox-preflight` (17 tests) |
@@ -55,15 +55,17 @@ Two clarifications on numbering, so references do not dangle:
 | F14 | Host-synthesized calls burn server quota against author intent | — | DEFER | pending | budget chrome, not a test |
 | F15 | Command bar creates a cross-server lethal trifecta | `[analysis]` | CONFIRMED (deferred) | superseded by F18 | see F18 |
 | **F16** | **CSP header injection via server-declared domains** | `[spec]`+`[platform]` | **CONFIRMED (Crit)** | **fixed** | `f16-csp-header-injection` (41 tests) |
-| **F17** | **`form-action`/`base-uri` do not fall back to `default-src`** | `[platform]` | **CONFIRMED (High)** | **fixed** | `f17-csp-fallback-gaps` (14 tests) |
+| **F17** | **`form-action`/`base-uri` do not fall back to `default-src`** | `[platform]` | **CONFIRMED (High)** | **fixed (live)** | `f17-csp-fallback-gaps` + `e2e/harness` |
 | **F18** | **`ui/message` + `ui/update-model-context` are model-context writes** | `[spec]` | **CONFIRMED (High)** | partial | policy fixed + tested; store wiring pending |
 | **F19** | **`ui/request-display-mode` enables host-chrome spoofing** | `[spec]` | **CONFIRMED (Med-High)** | partial | policy fixed + tested; banner UI pending P4 |
-| **F20** | **`ui/open-link` exfiltrates via URL query parameters** | `[spec]` | **CONFIRMED (Med)** | partial | policy fixed + tested; confirm UI pending P4 |
-| **F21** | **`resources/subscribe` is not an app→host method** | `[spec]` | **CONFIRMED (Med)** | **fixed** | in `f18-f25-bridge-policy` |
+| **F20** | **`ui/open-link` exfiltrates via URL query parameters** | `[spec]` | **CONFIRMED (Med)** | **fixed** | policy + live gate + host confirm dialog |
+| **F21** | **`resources/subscribe` is not an app→host method** | `[spec]` | **CONFIRMED (Med)** | **fixed (live)** | policy tests + `e2e/harness` |
 | **F22** | **`sizeHint` does not exist; size arrives as a notification** | `[spec]` | **CONFIRMED (Low-Med)** | partial | type corrected; `f22-size-clamp` pending |
 | **F23** | **`permissions` is a typed camera/mic/geo/clipboard set** | `[spec]` | **CONFIRMED (Med)** | partial | capability mapping tested; consent UI pending P4 |
 | **F24** | **CSP `'self'` is inert in an opaque origin** | `[platform]` | **CONFIRMED (Low)** | **accepted-residual** | documented in `cspBuild.ts` |
 | **F25** | **`ui/download-file` fetches host-side, outside the iframe CSP** | `[spec]` | **CONFIRMED (High)** | **fixed** (links refused) | in `f18-f25-bridge-policy` |
+| **F26** | **A host cannot detect UI support from server capabilities** | `[spec]` | **CONFIRMED (Low)** | **fixed** | `e2e/harness` asserts discovery, not capability |
+| **F27** | **`csp` and `permissions` live on the resource, not the tool** | `[spec]` | **CONFIRMED (Med)** | **fixed** | `widgetRegistry` reads resource `_meta` |
 
 ---
 
@@ -166,3 +168,43 @@ departure from the protocol, taken because the alternative is granting each
 widget a host-side fetch. If link downloads are needed later, they need their
 own design: an allowlist derived from the widget's approved `connectDomains`,
 private-range blocking, and a size cap — not a call to `fetch`.
+
+### F26 — capability negotiation runs client to server, not both ways
+
+The host advertises `io.modelcontextprotocol/ui` with its supported `mimeTypes`
+in `initialize`; the server reads that with `getUiCapability` and decides whether
+to register UI-enabled tools. Nothing requires the server to echo the extension
+back, and the SDK's own `McpServer` does not.
+
+So `session.supportsUi` — read from the server's capabilities — is `false` even
+for a conforming widget-bearing server. The e2e harness caught this by asserting
+it and failing. Gating anything on it would have hidden every widget on every
+spec-compliant server, while looking like a correct capability check.
+
+The only sound signal is discovery: does any tool declare a `ui://` resource.
+`supportsUi` is retained as informational and documented as un-gateable.
+
+### F27 — UI metadata is split across two objects
+
+`_meta.ui.resourceUri` and `_meta.ui.visibility` are **tool** metadata.
+`_meta.ui.csp`, `permissions` and `prefersBorder` are **resource** metadata.
+
+The first implementation read all of them off the tool. The failure mode is
+quiet and bad: every widget gets an empty CSP declaration, so the host synthesizes
+its restrictive default, the widget still renders, and the mistake presents as
+"no server in the wild declares CSP domains" rather than as a bug. Discovery now
+reads resource metadata from the `resources/read` result, preferring the content
+entry's `_meta` and falling back to the result-level one.
+
+### F17 — which layer actually blocks the form
+
+The e2e run showed no `form-action` violation report, because a sandboxed frame
+without `allow-forms` has its submission refused by the **sandbox**, before
+`form-action` is consulted — and a sandbox refusal is logged, not reported.
+
+Both locks are real and both are present: the header carries `form-action 'none'`
+(asserted against the policy the engine echoes back in its report), and the
+sandbox directive carries no `allow-forms`. The test observes the console for the
+sandbox refusal and separately asserts the header, so removing either lock fails
+a check. Worth recording because "no violation report arrived" reads like the
+control is missing when it means the opposite.

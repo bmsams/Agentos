@@ -7,7 +7,14 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()],
     build: {
       rollupOptions: {
-        input: { index: resolve('src/main/index.ts') },
+        input: {
+          index: resolve('src/main/index.ts'),
+          // The end-to-end harness is built alongside main but is never loaded
+          // by it. Keeping it a separate entry means the production entry needs
+          // no test-only mode, and the seams the harness uses (a vault
+          // override, direct store approval) stay unreachable from the app.
+          e2e: resolve('test/e2e/harness.ts'),
+        },
       },
     },
     resolve: {

@@ -21,6 +21,7 @@ import {
   type ObservedRendererState,
 } from './security/preflight.js'
 import { registerAppProtocol } from './protocol/appProtocol.js'
+import { summarizeCspReport } from './protocol/cspReport.js'
 import { createHost, type Host } from './host.js'
 import type { HostActions } from './bridge/router.js'
 import type { MountRecord } from './bridge/mounts.js'
@@ -191,35 +192,6 @@ function createHostActions(getWindow: () => BrowserWindow | null): HostActions {
       })
     },
   }
-}
-
-/**
- * Reduce a CSP violation report to the parts worth recording.
- *
- * The report body is attacker-influenced — `blocked-uri` is whatever the widget
- * tried to reach — so it is summarized to a directive plus an origin rather
- * than stored verbatim. A full URL here would put attacker-chosen text into the
- * audit log and, later, into the audit viewer (F8, F12).
- */
-function summarizeCspReport(report: unknown): Record<string, string> {
-  const body = (report as { 'csp-report'?: Record<string, unknown> })?.['csp-report'] ?? report
-  const get = (key: string): string => {
-    const value = (body as Record<string, unknown>)?.[key]
-    return typeof value === 'string' ? value : ''
-  }
-
-  let blockedOrigin = 'unknown'
-  const blocked = get('blocked-uri')
-  if (blocked) {
-    try {
-      blockedOrigin = new URL(blocked).origin
-    } catch {
-      // Keywords like "inline" and "eval" are not URLs; keep the short ones.
-      blockedOrigin = blocked.slice(0, 32)
-    }
-  }
-
-  return { directive: get('effective-directive') || get('violated-directive'), blockedOrigin }
 }
 
 let host: Host | null = null

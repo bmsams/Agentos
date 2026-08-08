@@ -145,7 +145,18 @@ export class SessionManager {
     return new StreamableHTTPClientTransport(new URL(server.transport.url))
   }
 
-  /** Did the server acknowledge the UI extension in its initialize result? */
+  /**
+   * Did the server echo the UI extension back in its capabilities?
+   *
+   * **Informational only — never gate on this.** In MCP Apps the extension is
+   * advertised client→server: the client declares `mimeTypes` in `initialize`,
+   * and the server checks it with `getUiCapability`. Nothing requires the server
+   * to echo it, and the SDK's own `McpServer` does not. A conforming
+   * widget-bearing server therefore reports `false` here.
+   *
+   * The only sound way to learn whether a server has widgets is discovery —
+   * does any tool declare a `ui://` resource. See F26.
+   */
   #negotiatedUi(client: Client): boolean {
     const capabilities = client.getServerCapabilities() as
       | { extensions?: Record<string, unknown> }

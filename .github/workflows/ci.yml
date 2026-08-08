@@ -38,3 +38,10 @@ jobs:
       # which disables the latter. See docs/design/findings.md (F11).
       - name: Smoke boot
         run: xvfb-run -a npm run smoke -- --no-sandbox
+
+      # The first tests that exercise a live document and a live MCP server
+      # rather than a decision function: a real widget in a real sandboxed
+      # iframe attempts to exfiltrate, and the bridge gates run against a real
+      # session. See test/e2e/harness.ts.
+      - name: End-to-end
+        run: xvfb-run -a npm run test:e2e

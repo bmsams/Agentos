@@ -2,7 +2,7 @@
   "name": "agentos",
   "version": "0.1.0",
   "private": true,
-  "description": "MCP Dashboard Host — an Electron host that renders MCP Apps widgets as a persistent dashboard",
+  "description": "MCP Dashboard Host \u2014 an Electron host that renders MCP Apps widgets as a persistent dashboard",
   "license": "MIT",
   "type": "module",
   "main": "out/main/index.js",
@@ -19,7 +19,8 @@
     "test:watch": "vitest",
     "test:attacks": "vitest run test/attacks",
     "smoke": "npm run build && AGENTOS_SMOKE=1 electron out/main/index.js",
-    "verify": "npm run typecheck && npm test && node scripts/assert-hardening.mjs"
+    "verify": "npm run typecheck && npm test && node scripts/assert-hardening.mjs",
+    "test:e2e": "npm run build && xvfb-run -a electron out/main/e2e.js --no-sandbox"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^1.7.5",
