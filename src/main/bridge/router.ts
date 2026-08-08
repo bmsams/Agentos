@@ -55,6 +55,15 @@ export type BridgeResult =
  * that inside the router would make it easy to add a code path that skips it.
  */
 export interface HostActions {
+  /**
+   * Confirm a server before it is stored (F7).
+   *
+   * A stdio spec is a command line the host will spawn on every start, forever.
+   * The exact command must be shown before it is written, because after that
+   * the only protection is the HMAC — which detects later tampering, not a
+   * command the user waved through.
+   */
+  confirmServerSpec(name: string, transport: unknown): Promise<boolean>
   confirmAndOpenLink(url: string, mount: MountRecord): Promise<boolean>
   confirmAndDownload(
     embedded: Array<{ mimeType: string; bytes: number }>,

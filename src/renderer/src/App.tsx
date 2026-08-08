@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { WidgetFrame } from './WidgetFrame.js'
 import { ConsentSheet } from './ConsentSheet.js'
+import { AddServerForm } from './AddServerForm.js'
 import {
   host,
   type ConsentDecision,
@@ -150,7 +151,9 @@ export function App(): React.JSX.Element {
 
       <section>
         <h2 style={{ fontSize: 16 }}>Servers</h2>
-        {servers.length === 0 && <p>No servers configured yet.</p>}
+        {servers.length === 0 && (
+          <p>No servers yet. Add one below to get started.</p>
+        )}
         <ul>
           {servers.map((server) => (
             <li key={server.id}>
@@ -165,6 +168,11 @@ export function App(): React.JSX.Element {
             </li>
           ))}
         </ul>
+      </section>
+
+      <section>
+        <h3 style={{ fontSize: 14, marginBottom: 8 }}>Add a server</h3>
+        <AddServerForm onAdded={() => void refresh()} disabledReason={vaultReason} />
       </section>
 
       <section>

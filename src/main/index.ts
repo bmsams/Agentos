@@ -160,6 +160,17 @@ function createHostActions(getWindow: () => BrowserWindow | null): HostActions {
   }
 
   return {
+    async confirmServerSpec(name: string, transport: unknown): Promise<boolean> {
+      const spec = transport as { kind?: string; command?: string; args?: string[]; url?: string }
+      const detail =
+        spec?.kind === 'stdio'
+          ? `This will run a program on your computer, every time the app starts:\n\n` +
+            `${spec.command} ${(spec.args ?? []).join(' ')}\n\n` +
+            `Only continue if you know what this command is.`
+          : `The app will connect to:\n\n${spec?.url}`
+      return confirm(`Add "${name}"?`, detail)
+    },
+
     async confirmAndOpenLink(url: string, mount: MountRecord): Promise<boolean> {
       const ok = await confirm('Open this link?', `A widget wants to open:\n\n${url}\n\nWidget: ${mount.widgetId}`)
       if (ok) await shell.openExternal(url)

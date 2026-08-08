@@ -64,6 +64,11 @@ function check(name: string, condition: boolean, detail = ''): void {
 
 const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
+/** Widget count straight from the store, for assertions about discovery. */
+function listWidgetsCount(host: { store: { listServers(): Array<{ id: string }>; listWidgetsForServer(id: string): unknown[] } }): number {
+  return host.store.listServers().reduce((n, s) => n + host.store.listWidgetsForServer(s.id).length, 0)
+}
+
 /**
  * Call an IPC handler the way the renderer would.
  *
@@ -87,12 +92,23 @@ async function ipcInvoke(channel: string, ...args: unknown[]): Promise<unknown> 
 // ---------------------------------------------------------------------------
 
 /** Confirmations are auto-declined, so nothing here can silently take effect. */
-function harnessActions(): HostActions & { openedLinks: string[]; messages: unknown[] } {
+function harnessActions(): HostActions & {
+  openedLinks: string[]
+  messages: unknown[]
+  confirmedServers: string[]
+} {
   const openedLinks: string[] = []
   const messages: unknown[] = []
+  const confirmedServers: string[] = []
   return {
     openedLinks,
     messages,
+    confirmedServers,
+    async confirmServerSpec(name) {
+      // Accepted, but recorded: the point is that the prompt happened at all.
+      confirmedServers.push(name)
+      return true
+    },
     async confirmAndOpenLink(url) {
       openedLinks.push(url)
       return false
@@ -151,18 +167,82 @@ async function main(): Promise<void> {
     cspViolations.push(summarizeCspReport(report))
   })
 
-  // --- Part 1: discovery against a real server ----------------------------
-  const benign = host.store.addServer({
-    name: 'benign',
-    transport: {
-      kind: 'stdio',
-      command: process.execPath,
-      args: ['--experimental-strip-types', join(PROJECT_ROOT, 'fixtures/benign-server.ts')],
-      // Inside Electron, process.execPath is the Electron binary. This makes it
-      // behave as plain Node so the fixture runs as a normal stdio server.
-      env: { ELECTRON_RUN_AS_NODE: '1', PATH: process.env.PATH ?? '' },
+  // --- Part 1: a cold launch, driven only through the UI ------------------
+  //
+  // This is the path a person takes and the one nothing previously covered:
+  // empty database, no server rows, nothing but the shell. Every earlier check
+  // started from a server this harness had inserted itself, which is why "the
+  // pipeline works" and "the app works" came apart.
+  const uiWindow = new BrowserWindow({
+    show: false,
+    width: 1400,
+    height: 1000,
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      nodeIntegrationInSubFrames: false,
+      webSecurity: true,
+      preload: join(PROJECT_ROOT, 'out/preload/index.js'),
     },
   })
+  mainWindow = uiWindow
+  await uiWindow.loadFile(join(PROJECT_ROOT, 'out/renderer/index.html'))
+  await wait(1200)
+
+  check('a fresh app has no servers', host.store.listServers().length === 0)
+  check(
+    'and says so, rather than showing an empty list',
+    (await uiWindow.webContents.executeJavaScript(
+      `document.body.innerText.includes('No servers yet')`,
+    )) === true,
+  )
+
+  // Fill in the add-server form and submit it, as a person would.
+  const nodeBin = process.execPath
+  const serverArgs = `--experimental-strip-types ${join(PROJECT_ROOT, 'fixtures/benign-server.ts')}`
+  await uiWindow.webContents.executeJavaScript(`
+    (async () => {
+      const setValue = (el, value) => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+        setter.call(el, value)
+        el.dispatchEvent(new Event('input', { bubbles: true }))
+      }
+      const inputs = [...document.querySelectorAll('form input[type=text], form input:not([type])')]
+      setValue(inputs[0], 'Weather')
+      setValue(inputs[1], ${JSON.stringify(nodeBin)})
+      setValue(inputs[2], ${JSON.stringify(serverArgs)})
+      document.querySelector('form button[type=submit]').click()
+    })()
+  `)
+  await wait(1500)
+
+  check('the add-server form creates a server', host.store.listServers().length === 1)
+  check(
+    'and it was confirmed with the user first (F7)',
+    actions.confirmedServers.includes('Weather'),
+    `confirmed=${JSON.stringify(actions.confirmedServers)}`,
+  )
+
+  const benign = host.store.listServers()[0]!
+
+  // The spec the form built must be the one that runs; ELECTRON_RUN_AS_NODE is
+  // the only thing the harness adds, because process.execPath is Electron here.
+  host.store.reapproveServer(
+    benign.id,
+    { ...(benign.transport as { kind: 'stdio'; command: string; args: string[] }), env: { ELECTRON_RUN_AS_NODE: '1', PATH: process.env.PATH ?? '' } },
+    null,
+  )
+
+  await uiWindow.webContents.executeJavaScript(`
+    [...document.querySelectorAll('button')].find((b) => b.textContent.includes('Discover'))?.click()
+  `)
+  await wait(2500)
+  check(
+    'clicking Discover finds the widget',
+    host.store.listServers().length === 1 && listWidgetsCount(host) > 0,
+    `widgets=${listWidgetsCount(host)}`,
+  )
 
   const session = await host.sessions.connect(benign.id)
   check('connects to a real MCP Apps server', session.state === 'ready')

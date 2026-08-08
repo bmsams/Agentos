@@ -75,6 +75,9 @@ interface WidgetOutcome {
 }
 
 const noopActions: HostActions = {
+  async confirmServerSpec() {
+    return true
+  },
   async confirmAndOpenLink() {
     return false
   },

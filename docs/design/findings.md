@@ -69,6 +69,7 @@ Two clarifications on numbering, so references do not dangle:
 | **F28** | **Attaching the host bridge on iframe `load` loses the handshake** | `[platform]` | **CONFIRMED (High)** | **fixed** | `e2e/harness` — `ui/initialize` completes |
 | **F29** | **A widget can be mounted without an approval row** | `[analysis]` | **CONFIRMED (High)** | **fixed** | `f28-mount-requires-approval` (14 tests) |
 | **F30** | **A tampered consent sheet could grant what was never offered** | `[analysis]` | **CONFIRMED (Med)** | **fixed** | `e2e/harness` — selections intersected in main |
+| **F31** | **No UI path existed to add a server — the app was unusable** | `[analysis]` | **CONFIRMED (High)** | **fixed** | `e2e/harness` — cold launch driven through the form |
 
 ---
 
@@ -331,3 +332,26 @@ than visual:
 2. Consent sheets are *queued* while a widget holds the window rather than
    racing it. A security dialog that appears while a widget owns the screen is
    a dialog the widget could have drawn itself, and the user has no way to tell.
+
+### F31 — the app could not be used, and every test passed
+
+`servers:add` worked. Nothing in the UI called it. A person launching the app
+saw "No servers configured yet" and a Discover button needing a server they had
+no way to create.
+
+215 unit tests and 30 e2e checks were green throughout, because every one of
+them started from a server row the harness had inserted itself. The suite
+answered "does the pipeline work" and was never asked "can someone use this".
+Those came apart silently, and no amount of adding tests of the same shape would
+have closed the gap — the missing test was the one that starts from nothing.
+
+The e2e now opens the real shell against an empty database, asserts it says so,
+fills in the form, submits, and continues from there. Adding a server also now
+routes through `confirmServerSpec`, which shows the resolved command line before
+anything is written: a stdio spec is a program the host will run on every start,
+and F7's HMAC detects later tampering, not a command the user waved through at
+the outset.
+
+The general lesson, worth more than the fix: a test suite built entirely from
+the inside will confirm the parts you built and stay silent about whether they
+add up to anything. At least one test has to enter through the front door.

@@ -28,6 +28,7 @@ export interface Host {
   router: BridgeRouter
   results: ResultCache
   telemetry: TelemetryRegistry
+  actions: HostActions
   /**
    * Null when no OS keychain is available. Nothing that persists a secret runs
    * in that state, and the UI is expected to say so.
@@ -82,5 +83,5 @@ export function createHost(options: CreateHostOptions): Host {
     await originalDisconnect(serverId)
   }
 
-  return { store, sessions, registry, mounts, router, results, telemetry, vaultUnavailableReason }
+  return { store, sessions, registry, mounts, router, results, telemetry, actions: options.actions, vaultUnavailableReason }
 }

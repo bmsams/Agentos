@@ -28,7 +28,7 @@ export function registerHostIpc(getHost: () => Host | null): void {
     return { servers: host.store.listServers(), vaultUnavailableReason: host.vaultUnavailableReason }
   })
 
-  ipcMain.handle('servers:add', (_event, spec: { name: string; transport: Transport }) => {
+  ipcMain.handle('servers:add', async (_event, spec: { name: string; transport: Transport }) => {
     const host = getHost()
     if (!host) return { ok: false, reason: 'host not ready' }
     if (host.vaultUnavailableReason) {
@@ -36,6 +36,26 @@ export function registerHostIpc(getHost: () => Host | null): void {
       // signature is meaningless, and the row would later read as tampered (F7).
       return { ok: false, reason: host.vaultUnavailableReason }
     }
+    if (typeof spec?.name !== 'string' || !spec.name.trim()) {
+      return { ok: false, reason: 'a name is required' }
+    }
+    if (spec.transport?.kind === 'stdio' && !spec.transport.command?.trim()) {
+      return { ok: false, reason: 'a command is required' }
+    }
+    if (spec.transport?.kind === 'http') {
+      try {
+        const url = new URL(spec.transport.url)
+        if (url.protocol !== 'https:') return { ok: false, reason: 'server URLs must be https' }
+      } catch {
+        return { ok: false, reason: 'that is not a valid URL' }
+      }
+    }
+
+    // The moment a command line becomes something this host will execute. Shown
+    // in full, and refusable, before anything is written (F7).
+    const confirmed = await host.actions.confirmServerSpec(spec.name, spec.transport)
+    if (!confirmed) return { ok: false, reason: 'cancelled' }
+
     return { ok: true, server: host.store.addServer({ name: spec.name, transport: spec.transport }) }
   })
 
