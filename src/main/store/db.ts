@@ -345,6 +345,29 @@ export class Store {
       .run(widgetId, kind, value)
   }
 
+  /**
+   * Replace a widget's grants wholesale.
+   *
+   * Deliberately not a merge. A consent sheet where unticking something left
+   * the old grant in place would be worse than no sheet at all, because the
+   * user would believe they had revoked it.
+   */
+  replaceGrants(widgetId: string, grants: Array<{ kind: string; value: string }>): void {
+    this.#db.exec('BEGIN')
+    try {
+      this.#db.prepare('DELETE FROM grants WHERE widget_id = ?').run(widgetId)
+      const insert = this.#db.prepare(
+        'INSERT OR IGNORE INTO grants (widget_id, kind, value, granted_at) VALUES (?, ?, ?, ?)',
+      )
+      const now = Date.now()
+      for (const grant of grants) insert.run(widgetId, grant.kind, grant.value, now)
+      this.#db.exec('COMMIT')
+    } catch (error) {
+      this.#db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
   hasGrant(widgetId: string, kind: string, value: string): boolean {
     const row = this.#db
       .prepare('SELECT 1 AS present FROM grants WHERE widget_id = ? AND kind = ? AND value = ?')

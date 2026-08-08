@@ -47,7 +47,7 @@ Two clarifications on numbering, so references do not dangle:
 | F6 | `ui/intent` is a confused deputy | `[analysis]` | CONFIRMED-VARIANT | pending | `f6-intent-provenance` |
 | F7 | `servers.spec` stdio entry is persistent arbitrary code execution | `[analysis]` | CONFIRMED (Crit) | **fixed** | `f7-spec-tamper` (17 tests) |
 | F8 | Tokens and audit params readable by any same-user process | `[analysis]` | CONFIRMED | **fixed** | `f8-audit-redaction` (17 tests) |
-| F9 | `tools/list_changed` swaps schemas under a consented widget (TOCTOU) | `[spec]` | CONFIRMED | pending | `f9-tool-schema-pin` |
+| F9 | `tools/list_changed` swaps schemas under a consented widget (TOCTOU) | `[spec]` | CONFIRMED | **fixed** | `f9-f23-consent` + re-consent diff in the sheet |
 | F10 | Notification flood DoSes the host | `[analysis]` | CONFIRMED-VARIANT | pending | `f10-transport-flood` |
 | F11 | Electron misconfig collapses the sandbox story | `[platform]` | CONCEDE-UNVERIFIED → **enforced** | **fixed** | `f11-sandbox-preflight` (17 tests) |
 | F12 | Audit log grows unbounded; viewer is an injection sink | `[analysis]` | CONFIRMED | pending | `f12-audit-ring`, `f12-viewer-text-only` |
@@ -57,17 +57,18 @@ Two clarifications on numbering, so references do not dangle:
 | **F16** | **CSP header injection via server-declared domains** | `[spec]`+`[platform]` | **CONFIRMED (Crit)** | **fixed** | `f16-csp-header-injection` (41 tests) |
 | **F17** | **`form-action`/`base-uri` do not fall back to `default-src`** | `[platform]` | **CONFIRMED (High)** | **fixed (live)** | `f17-csp-fallback-gaps` + `e2e/harness` |
 | **F18** | **`ui/message` + `ui/update-model-context` are model-context writes** | `[spec]` | **CONFIRMED (High)** | partial | policy fixed + tested; store wiring pending |
-| **F19** | **`ui/request-display-mode` enables host-chrome spoofing** | `[spec]` | **CONFIRMED (Med-High)** | partial | policy fixed + tested; banner UI pending P4 |
+| **F19** | **`ui/request-display-mode` enables host-chrome spoofing** | `[spec]` | **CONFIRMED (Med-High)** | **fixed** | policy tests + host banner + queued dialogs |
 | **F20** | **`ui/open-link` exfiltrates via URL query parameters** | `[spec]` | **CONFIRMED (Med)** | **fixed** | policy + live gate + host confirm dialog |
 | **F21** | **`resources/subscribe` is not an app→host method** | `[spec]` | **CONFIRMED (Med)** | **fixed (live)** | policy tests + `e2e/harness` |
 | **F22** | **`sizeHint` does not exist; size arrives as a notification** | `[spec]` | **CONFIRMED (Low-Med)** | partial | type corrected; `f22-size-clamp` pending |
-| **F23** | **`permissions` is a typed camera/mic/geo/clipboard set** | `[spec]` | **CONFIRMED (Med)** | partial | capability mapping tested; consent UI pending P4 |
+| **F23** | **`permissions` is a typed camera/mic/geo/clipboard set** | `[spec]` | **CONFIRMED (Med)** | **fixed** | `f9-f23-consent` + red-flagged consent section |
 | **F24** | **CSP `'self'` is inert in an opaque origin** | `[platform]` | **CONFIRMED (Low)** | **accepted-residual** | documented in `cspBuild.ts` |
 | **F25** | **`ui/download-file` fetches host-side, outside the iframe CSP** | `[spec]` | **CONFIRMED (High)** | **fixed** (links refused) | in `f18-f25-bridge-policy` |
 | **F26** | **A host cannot detect UI support from server capabilities** | `[spec]` | **CONFIRMED (Low)** | **fixed** | `e2e/harness` asserts discovery, not capability |
 | **F27** | **`csp` and `permissions` live on the resource, not the tool** | `[spec]` | **CONFIRMED (Med)** | **fixed** | `widgetRegistry` reads resource `_meta` |
 | **F28** | **Attaching the host bridge on iframe `load` loses the handshake** | `[platform]` | **CONFIRMED (High)** | **fixed** | `e2e/harness` — `ui/initialize` completes |
 | **F29** | **A widget can be mounted without an approval row** | `[analysis]` | **CONFIRMED (High)** | **fixed** | `f28-mount-requires-approval` (14 tests) |
+| **F30** | **A tampered consent sheet could grant what was never offered** | `[analysis]` | **CONFIRMED (Med)** | **fixed** | `e2e/harness` — selections intersected in main |
 
 ---
 
@@ -250,3 +251,32 @@ decorative — the same shape as F11 ("a control you can skip is not a control")
 Now a widget with no approval row cannot be mounted by any path, and the check
 sits in a named function with its own tests rather than inside an IPC handler,
 where the next handler someone adds would bypass it.
+
+### F30 — the renderer sends selections, not decisions
+
+The consent sheet runs in the renderer, so its contents are only as trustworthy
+as the renderer. If `widgets:approve` had written what it was handed, a
+compromised or buggy sheet could grant a tool the server never exposed, a
+permission it never requested, or a CSP domain the validator had already
+refused.
+
+Main therefore rebuilds the consent request from its own view of the server and
+intersects the incoming selections against it. The renderer chooses *from* a set;
+it does not define the set. The e2e submits `a_tool_that_does_not_exist` and an
+unrequested `camera` permission and asserts neither is granted.
+
+This is the same shape as the mount token (F29) and the CSP re-validation on
+serve: at every boundary the renderer is treated as a source of requests, never
+of authority.
+
+### F19 — why the banner lives in the shell's DOM
+
+A fullscreen widget can draw a convincing copy of any dialog, including the
+consent sheet and the F7 tamper alert. Two mitigations, both structural rather
+than visual:
+
+1. The banner is rendered by the shell, outside every widget frame. A widget
+   cannot paint over it because it is not inside the widget's frame at all.
+2. Consent sheets are *queued* while a widget holds the window rather than
+   racing it. A security dialog that appears while a widget owns the screen is
+   a dialog the widget could have drawn itself, and the user has no way to tell.

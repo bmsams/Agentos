@@ -67,6 +67,13 @@ const api = {
 
   widgets: {
     list: (): Promise<unknown> => ipcRenderer.invoke('widgets:list'),
+    /** What the consent sheet renders. Assembled in main, never here. */
+    consentInfo: (widgetId: string): Promise<unknown> => ipcRenderer.invoke('widgets:consentInfo', widgetId),
+    /**
+     * Send the user's selections. Main rebuilds the request and intersects, so
+     * a tampered sheet cannot approve something that was never offered.
+     */
+    approve: (decision: unknown): Promise<unknown> => ipcRenderer.invoke('widgets:approve', decision),
     /**
      * Ask main to mount a widget.
      *

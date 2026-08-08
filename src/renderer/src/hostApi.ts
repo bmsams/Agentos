@@ -42,6 +42,41 @@ export type MountResult =
   | { ok: true; value: MountDescriptor }
   | { ok: false; reason: string }
 
+export interface ConsentTool {
+  name: string
+  description: string
+  declaredTitle: string | null
+  declaredReadOnly: boolean
+  appVisible: boolean
+  schemaHash: string
+}
+
+export interface ConsentRequest {
+  widgetId: string
+  serverId: string
+  serverName: string
+  toolName: string
+  resourceUri: string
+  htmlHash: string
+  isReconsent: boolean
+  changed: { html: boolean; csp: boolean; tools: string[] }
+  tools: ConsentTool[]
+  csp: {
+    accepted: { connect: string[]; resource: string[]; frame: string[]; baseUri: string[] }
+    rejected: Record<string, Array<{ raw: string; reason: string }>>
+    allowsExternalScript: boolean
+  }
+  requestedPermissions: string[]
+}
+
+export interface ConsentDecision {
+  widgetId: string
+  tools: string[]
+  capabilities: string[]
+  permissions: string[]
+  acceptCsp: boolean
+}
+
 export interface DiscoveryReport {
   serverId: string
   widgets: Array<{ id: string; toolName: string; unapproved: boolean; changedSinceApproval: boolean }>
@@ -58,6 +93,8 @@ interface HostBridge {
   }
   widgets: {
     list(): Promise<{ widgets: WidgetSummary[] }>
+    consentInfo(widgetId: string): Promise<{ ok: boolean; request?: ConsentRequest; reason?: string }>
+    approve(decision: ConsentDecision): Promise<{ ok: boolean; reason?: string }>
     mount(widgetId: string): Promise<MountResult>
     unmount(token: string): Promise<unknown>
   }

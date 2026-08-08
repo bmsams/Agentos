@@ -64,6 +64,26 @@ function check(name: string, condition: boolean, detail = ''): void {
 
 const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
+/**
+ * Call an IPC handler the way the renderer would.
+ *
+ * `ipcMain.handle` has no direct-invoke API, so the handlers are captured as
+ * they register. This keeps the harness on the same code path the app uses
+ * rather than reaching past IPC into the store.
+ */
+const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
+const realHandle = ipcMain.handle.bind(ipcMain)
+ipcMain.handle = ((channel: string, listener: (event: unknown, ...args: unknown[]) => unknown) => {
+  handlers.set(channel, listener)
+  return realHandle(channel as never, listener as never)
+}) as typeof ipcMain.handle
+
+async function ipcInvoke(channel: string, ...args: unknown[]): Promise<unknown> {
+  const handler = handlers.get(channel)
+  if (!handler) throw new Error(`no handler for ${channel}`)
+  return handler({}, ...args)
+}
+
 // ---------------------------------------------------------------------------
 
 /** Confirmations are auto-declined, so nothing here can silently take effect. */
@@ -157,17 +177,37 @@ async function main(): Promise<void> {
   check('reports it as unapproved before consent', widget?.unapproved === true)
   if (!widget) return finish()
 
-  // --- Part 2: approval, then serving -------------------------------------
-  // Approval is a plain store method whose only caller today is this harness;
-  // the consent sheet will call it in P4. There is no bypass to remove later.
-  host.store.approveWidget({
-    widgetId: widget.id,
-    approvedHtmlHash: widget.htmlHash,
-    approvedCsp: {},
-    approvedToolSchemaHashes: await host.registry.snapshotToolSchemas(session, ['refresh']),
-  })
+  // --- Part 2: approval, through the real consent path --------------------
+  // Not `store.approveWidget` directly any more: the consent IPC rebuilds the
+  // request in main and intersects the renderer's selections against it, and
+  // that intersection is the part worth exercising.
+  const consentInfo = (await ipcInvoke('widgets:consentInfo', widget.id)) as {
+    ok: boolean
+    request?: { tools: Array<{ name: string }>; requestedPermissions: string[] }
+  }
+  check('consent details load for an unapproved widget', consentInfo.ok === true)
+  check(
+    'the sheet is offered the tools the server actually exposes',
+    consentInfo.request?.tools.some((t) => t.name === 'refresh') === true,
+  )
 
-  host.store.grant(widget.id, 'tool', 'refresh')
+  const approved = (await ipcInvoke('widgets:approve', {
+    widgetId: widget.id,
+    tools: ['refresh', 'a_tool_that_does_not_exist'],
+    capabilities: [],
+    permissions: ['camera'],
+    acceptCsp: true,
+  })) as { ok: boolean }
+  check('approval succeeds', approved.ok === true)
+  check('a granted tool is recorded', host.store.hasGrant(widget.id, 'tool', 'refresh'))
+  check(
+    'a tool the server never offered cannot be granted, even if the sheet asks',
+    !host.store.hasGrant(widget.id, 'tool', 'a_tool_that_does_not_exist'),
+  )
+  check(
+    'a permission the server never requested cannot be granted',
+    !host.store.hasGrant(widget.id, 'permission', 'camera'),
+  )
 
   // --- Part 3: mount through the REAL renderer -----------------------------
   //

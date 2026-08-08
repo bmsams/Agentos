@@ -11,7 +11,15 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 import { WidgetFrame } from './WidgetFrame.js'
-import { host, type MountDescriptor, type ServerSummary, type WidgetSummary } from './hostApi.js'
+import { ConsentSheet } from './ConsentSheet.js'
+import {
+  host,
+  type ConsentDecision,
+  type ConsentRequest,
+  type MountDescriptor,
+  type ServerSummary,
+  type WidgetSummary,
+} from './hostApi.js'
 
 export function App(): React.JSX.Element {
   const [servers, setServers] = useState<ServerSummary[]>([])
@@ -19,6 +27,9 @@ export function App(): React.JSX.Element {
   const [mounted, setMounted] = useState<MountDescriptor[]>([])
   const [vaultReason, setVaultReason] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [consent, setConsent] = useState<ConsentRequest | null>(null)
+  /** Set while a widget occupies the window; the banner must stay visible (F19). */
+  const [fullscreen, setFullscreen] = useState<{ widgetId: string; mode: string } | null>(null)
 
   const refresh = useCallback(async () => {
     const [serverList, widgetList] = await Promise.all([host().servers.list(), host().widgets.list()])
@@ -30,6 +41,20 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  useEffect(() => {
+    // Host-owned chrome for display-mode changes. A widget asks; the shell
+    // decides how that looks, and the widget never paints this (F19).
+    return host().onHostEvent((event) => {
+      const payload = event as { type?: string; widgetId?: string; mode?: string; requiresHostBanner?: boolean }
+      if (payload.type !== 'display-mode') return
+      setFullscreen(
+        payload.requiresHostBanner && payload.widgetId
+          ? { widgetId: payload.widgetId, mode: payload.mode ?? 'fullscreen' }
+          : null,
+      )
+    })
+  }, [])
 
   const discover = useCallback(
     async (serverId: string) => {
@@ -51,6 +76,27 @@ export function App(): React.JSX.Element {
     setMounted((current) => [...current, result.value])
   }, [])
 
+  const openConsent = useCallback(async (widgetId: string) => {
+    const result = await host().widgets.consentInfo(widgetId)
+    if (!result.ok || !result.request) {
+      setNotice(result.reason ?? 'could not load consent details')
+      return
+    }
+    setConsent(result.request)
+  }, [])
+
+  const approve = useCallback(
+    async (decision: ConsentDecision) => {
+      const result = await host().widgets.approve(decision)
+      setConsent(null)
+      setNotice(result.ok ? null : (result.reason ?? 'approval failed'))
+      // Re-consent drops live mounts in main; drop our view of them too.
+      setMounted([])
+      await refresh()
+    },
+    [refresh],
+  )
+
   const unmount = useCallback(async (token: string) => {
     await host().widgets.unmount(token)
     setMounted((current) => current.filter((m) => m.token !== token))
@@ -59,6 +105,33 @@ export function App(): React.JSX.Element {
   return (
     <main style={{ fontFamily: 'system-ui', padding: 16, display: 'grid', gap: 16 }}>
       <h1 style={{ margin: 0, fontSize: 20 }}>MCP Dashboard</h1>
+
+      {fullscreen && (
+        // Non-overlayable by construction: it lives in the shell's DOM, outside
+        // every widget frame, so a fullscreen widget cannot paint over it or
+        // reproduce it convincingly (F19).
+        <div
+          role="alert"
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            zIndex: 2000,
+            background: '#1e293b',
+            color: 'white',
+            padding: '8px 12px',
+            display: 'flex',
+            justifyContent: 'space-between',
+          }}
+        >
+          <span>
+            <strong>{fullscreen.widgetId}</strong> is showing in {fullscreen.mode}. This bar is part
+            of the dashboard, not the widget.
+          </span>
+          <button onClick={() => setFullscreen(null)}>Exit</button>
+        </div>
+      )}
 
       {vaultReason && (
         // Not an error banner for a transient failure: without a keychain no
@@ -105,6 +178,9 @@ export function App(): React.JSX.Element {
               {widget.changedSinceApproval && (
                 <strong style={{ color: '#b45309' }}> — server changed this widget, review needed</strong>
               )}{' '}
+              <button onClick={() => void openConsent(widget.id)}>
+                {widget.approved ? 'Review' : 'Approve'}
+              </button>{' '}
               <button onClick={() => void mount(widget.id)} disabled={!widget.approved}>
                 Mount
               </button>
@@ -138,6 +214,14 @@ export function App(): React.JSX.Element {
           ))}
         </div>
       </section>
+      {/*
+        Queued behind the banner: a security dialog rendered while a widget owns
+        the window is a dialog the widget can imitate. Held until the widget is
+        back inline (F19).
+      */}
+      {consent && !fullscreen && (
+        <ConsentSheet request={consent} onApprove={(d) => void approve(d)} onCancel={() => setConsent(null)} />
+      )}
     </main>
   )
 }

@@ -11,6 +11,7 @@
  */
 import { ipcMain } from 'electron'
 import { mountWidget, listWidgets } from './mount.js'
+import { buildConsentRequest, applyConsent, type ConsentDecision } from './consent.js'
 import type { Host } from './host.js'
 import type { Transport } from '../shared/types.js'
 
@@ -52,6 +53,56 @@ export function registerHostIpc(getHost: () => Host | null): void {
   ipcMain.handle('widgets:list', () => {
     const host = getHost()
     return { widgets: host ? listWidgets(host.store) : [] }
+  })
+
+  ipcMain.handle('widgets:consentInfo', async (_event, widgetId: unknown) => {
+    const host = getHost()
+    if (!host || typeof widgetId !== 'string') return { ok: false, reason: 'host not ready' }
+
+    const widget = host.store.getWidget(widgetId)
+    if (!widget) return { ok: false, reason: 'no such widget' }
+
+    try {
+      const session = await host.sessions.connect(String(widget.server_id))
+      const request = await buildConsentRequest(host.store, session, widgetId)
+      return request ? { ok: true, request } : { ok: false, reason: 'no such widget' }
+    } catch (error) {
+      return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+    }
+  })
+
+  ipcMain.handle('widgets:approve', async (_event, decision: ConsentDecision) => {
+    const host = getHost()
+    if (!host) return { ok: false, reason: 'host not ready' }
+
+    const widget = host.store.getWidget(decision.widgetId)
+    if (!widget) return { ok: false, reason: 'no such widget' }
+
+    try {
+      // Rebuild the request rather than trusting the renderer's copy. The
+      // renderer sends *selections*; what those select from is main's business,
+      // so a tampered sheet cannot approve a CSP domain that was rejected or a
+      // tool the server never offered.
+      const session = await host.sessions.connect(String(widget.server_id))
+      const request = await buildConsentRequest(host.store, session, decision.widgetId)
+      if (!request) return { ok: false, reason: 'no such widget' }
+
+      const offeredTools = new Set(request.tools.map((tool) => tool.name))
+      applyConsent(host.store, request, {
+        ...decision,
+        tools: decision.tools.filter((name) => offeredTools.has(name)),
+        permissions: decision.permissions.filter((p) => request.requestedPermissions.includes(p)),
+      })
+
+      // Re-consent invalidates any live mount and any replayable result: the
+      // grants behind them may have just narrowed.
+      host.mounts.unmountWidget(decision.widgetId)
+      host.results.forget(decision.widgetId)
+
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+    }
   })
 
   ipcMain.handle('widgets:mount', (_event, widgetId: unknown) => {
