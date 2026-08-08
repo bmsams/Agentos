@@ -61,16 +61,20 @@ protocol.registerSchemesAsPrivileged([
  */
 const HEIGHT_DELTA_PX = 40
 
-type Verdict = 'useful' | 'empty' | 'error'
+type Verdict = 'useful' | 'empty' | 'error' | 'blocked'
 
 interface WidgetOutcome {
   toolName: string
   verdict: Verdict
   handshake: boolean
+  /** True when the harness never found a Mount button — its failure, not the widget's. */
+  unclicked: boolean
   /** Height reported with a cached result replayed in. */
   height: number
   /** Height reported with nothing replayed in — the comparison point. */
   baselineHeight: number
+  /** Set when the widget's own network was refused, which is not an F5 outcome. */
+  blockedHosts: string[]
   note: string
 }
 
@@ -112,14 +116,18 @@ async function main(): Promise<void> {
   ipcMain.handle('host:hardening-report', () => ({ ok: true }))
   registerAppProtocol(protocol, host.store, () => undefined)
 
+  // The official example servers are HTTP on localhost, not stdio — which the
+  // first version of this harness could not reach at all.
   const server = host.store.addServer({
     name: 'measured',
-    transport: {
-      kind: 'stdio',
-      command: command!,
-      args,
-      env: { ELECTRON_RUN_AS_NODE: '1', PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' },
-    },
+    transport: spec.startsWith('http')
+      ? { kind: 'http', url: spec }
+      : {
+          kind: 'stdio',
+          command: command!,
+          args,
+          env: { ELECTRON_RUN_AS_NODE: '1', PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' },
+        },
   })
 
   let session
@@ -150,24 +158,43 @@ async function main(): Promise<void> {
       approvedToolSchemaHashes: await host.registry.snapshotToolSchemas(session, toolNames),
     })
     host.store.replaceGrants(widget.id, toolNames.map((value) => ({ kind: 'tool', value })))
-
-    // The cached result a scheduler would hold. Shaped like a real tool result
-    // rather than a sentinel, so views that inspect it behave normally.
-    host.results.put(widget.id, {
-      toolName: widget.toolName,
-      arguments: {},
-      result: { content: [{ type: 'text', text: 'cached value' }] },
-    })
   }
 
-  /** Mount every widget in one window and return the height each reported. */
-  async function mountPass(label: string): Promise<Map<string, { height: number; frames: number }>> {
-    // One window with everything mounted at once — which is what a dashboard
-    // does, so this exercises concurrent mounts rather than avoiding them.
+  const errors: string[] = []
+
+  // One pass per process, selected by env. Two BrowserWindows in a single run
+  // proved unstable, and independent runs are a cleaner comparison anyway.
+  const coldMount = process.env.AGENTOS_F5_COLDMOUNT !== '0'
+  if (coldMount) {
+    // Seeded ONLY on the cold-mount pass. Seeding unconditionally would put a
+    // cached result in the baseline too, making both passes identical and every
+    // widget classify as 'empty' — a silent way to measure nothing.
+    for (const widget of report.widgets) {
+      host.results.put(widget.id, {
+        toolName: widget.toolName,
+        arguments: {},
+        result: { content: [{ type: 'text', text: 'cached value' }] },
+      })
+    }
+  }
+
+  /**
+   * Mount ONE widget, alone, and wait for its reported height to settle.
+   *
+   * Both details are corrections to a previous version. Mounting every widget in
+   * one window meant each iframe's `max-content` height depended on a grid width
+   * that reflowed as siblings mounted, and sampling once at a fixed delay could
+   * catch the host's 100 ms size rate-limit (F22) mid-stream. Together those
+   * produced baselines *higher* than the cold-mount runs.
+   */
+  async function mountOne(
+    widgetId: string,
+    label: string,
+  ): Promise<{ height: number; frames: number; blocked: string[] }> {
     const win = new BrowserWindow({
       show: false,
-      width: 1400,
-      height: 1000,
+      width: 900,
+      height: 700,
       webPreferences: {
         sandbox: true,
         contextIsolation: true,
@@ -178,70 +205,90 @@ async function main(): Promise<void> {
       },
     })
 
+    const blocked: string[] = []
     win.webContents.on('console-message', (...a: unknown[]) => {
       const details = a[1] as { message?: string } | undefined
       const message = typeof details?.message === 'string' ? details.message : String(a[2] ?? '')
+      // A widget whose own CDN or API is unreachable has not failed to cold
+      // mount; it has failed to load its data. Scoring that as an F5 failure
+      // would repeat the negative-control mistake in a new costume.
+      const host = /https?:\/\/([^/\s'"]+)/.exec(message)?.[1]
+      if (host && /refus|blocked|failed to fetch|net::|ERR_/i.test(message)) blocked.push(host)
       if (/error|failed|exception/i.test(message)) errors.push(message)
     })
 
     await win.loadFile(join(PROJECT_ROOT, 'out/renderer/index.html'))
-    await wait(1200)
 
-    const clicked = (await win.webContents.executeJavaScript(`
-      (async () => {
-        const buttons = [...document.querySelectorAll('button')].filter(
-          (b) => b.textContent.trim() === 'Mount' && !b.disabled,
-        )
-        buttons.forEach((b) => b.click())
-        return buttons.length
-      })()
-    `)) as number
-    console.log(`F5: [${label}] clicked ${clicked} Mount buttons`)
+    // Wait for the button rather than guessing a delay. A fixed sleep worked
+    // for whichever widget happened to be measured after the shell had warmed
+    // up and silently failed for the rest, which read as "no handshake" — a
+    // cold-mount verdict for what was really a race in the harness.
+    let clicked = false
+    const clickDeadline = Date.now() + 8_000
+    while (!clicked && Date.now() < clickDeadline) {
+      clicked = (await win.webContents.executeJavaScript(`
+        (() => {
+          const rows = [...document.querySelectorAll('li')]
+          const row = rows.find((li) => li.textContent.includes(${JSON.stringify(label)}))
+          if (!row) return false
+          const mount = [...row.querySelectorAll('button')].find(
+            (b) => b.textContent.trim() === 'Mount' && !b.disabled,
+          )
+          if (!mount) return false
+          mount.click()
+          return true
+        })()
+      `)) as boolean
+      if (!clicked) await wait(300)
+    }
+    if (!clicked) errors.push(`never found an enabled Mount button for ${label}`)
 
-    // Load, hand over the bridge, complete ui/initialize, render, report height.
-    await wait(8000)
-
-    const measured = new Map<string, { height: number; frames: number }>()
-    for (const widget of report.widgets) {
-      const telemetry = host.telemetry.get(widget.id)
-      measured.set(widget.id, { height: telemetry?.height ?? 0, frames: telemetry?.frames ?? 0 })
-      host.telemetry.forget(widget.id)
-      host.mounts.unmountWidget(widget.id)
+    // Poll until the reported height stops changing, rather than sampling once.
+    let last = -1
+    let stable = 0
+    const deadline = Date.now() + 8_000
+    while (Date.now() < deadline && stable < 3) {
+      await wait(250)
+      const current = host.telemetry.get(widgetId)?.height ?? 0
+      if (current === last) stable += 1
+      else {
+        stable = 0
+        last = current
+      }
     }
 
-    // Deliberately not destroying the window: tearing one down with live
-    // widget frames and in-flight IPC hung the process. app.exit() cleans up,
-    // and this is one pass per process anyway.
+    const telemetry = host.telemetry.get(widgetId)
+    const measured = {
+      height: telemetry?.height ?? 0,
+      // A widget the harness never managed to click is unmeasured, not failed.
+      frames: clicked ? (telemetry?.frames ?? 0) : -1,
+      blocked,
+    }
+
+    host.telemetry.forget(widgetId)
+    host.mounts.unmountWidget(widgetId)
+    // Not destroying the window: tearing one down with live widget frames and
+    // in-flight IPC hung the process.
+    win.hide()
     return measured
   }
 
-  const errors: string[] = []
-
-  // One pass per process. Two BrowserWindows in a single run proved unstable,
-  // and independent runs are a cleaner comparison anyway: the baseline and the
-  // cold-mount run share no in-process state at all.
-  const coldMount = process.env.AGENTOS_F5_COLDMOUNT !== '0'
-  if (coldMount) {
-    for (const widget of report.widgets) {
-      host.results.put(widget.id, {
-        toolName: widget.toolName,
-        arguments: {},
-        result: { content: [{ type: 'text', text: 'cached value' }] },
-      })
-    }
+  const measured = new Map<string, { height: number; frames: number; blocked: string[] }>()
+  for (const widget of report.widgets) {
+    measured.set(widget.id, await mountOne(widget.id, widget.toolName))
   }
 
-  const measured = await mountPass(coldMount ? 'with cold mount' : 'baseline')
-
   const outcomes: WidgetOutcome[] = report.widgets.map((widget) => {
-    const entry = measured.get(widget.id) ?? { height: 0, frames: 0 }
+    const entry = measured.get(widget.id) ?? { height: 0, frames: 0, blocked: [] }
     return {
       toolName: widget.toolName,
       // A single run cannot classify on its own; `compare-f5.mjs` diffs the two.
       verdict: entry.frames > 0 ? 'empty' : 'error',
       handshake: entry.frames > 0,
+      unclicked: entry.frames === -1,
       height: entry.height,
       baselineHeight: 0,
+      blockedHosts: [...new Set(entry.blocked)],
       note: '',
     }
   })

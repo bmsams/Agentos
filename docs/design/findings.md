@@ -70,6 +70,7 @@ Two clarifications on numbering, so references do not dangle:
 | **F29** | **A widget can be mounted without an approval row** | `[analysis]` | **CONFIRMED (High)** | **fixed** | `f28-mount-requires-approval` (14 tests) |
 | **F30** | **A tampered consent sheet could grant what was never offered** | `[analysis]` | **CONFIRMED (Med)** | **fixed** | `e2e/harness` — selections intersected in main |
 | **F31** | **No UI path existed to add a server — the app was unusable** | `[analysis]` | **CONFIRMED (High)** | **fixed** | `e2e/harness` — cold launch driven through the form |
+| **F32** | **Requiring https rejected every official example server (all http://localhost)** | `[analysis]` | **CONFIRMED (Med)** | **fixed** | loopback exception in `servers:add` |
 
 ---
 
@@ -103,10 +104,51 @@ could have been fatal to the whole design.
 is a separate question, and the one the ≥70% gate is about. See the sampling
 note below.
 
-**Measured against published servers:** _not run — see the sampling and
-instrument notes below._
+**Measured against published servers: started, N still too small for the gate.**
 
-### F5 — the measurement instrument, and why no number is published
+| Server | Widget | Handshake | Baseline px | Cold-mount px | Verdict |
+|---|---|---|---|---|---|
+| `@modelcontextprotocol/server-basic-react` | `get-time` | ✅ | 669 | 427 | **useful** (renders-regardless) |
+
+Plus the four controlled init patterns in `fixtures/patterns`:
+
+| Pattern | Verdict | Note |
+|---|---|---|
+| `handler-before-connect` | **useful** (uses-cached-result) | 178 → 578px. The SDK's documented shape. |
+| `handler-after-connect` | **useful** (uses-cached-result) | 254 → 578px. Works *because* the host sends after `initialized`. |
+| `render-on-connect` | **useful** (renders-regardless) | Draws from its own state; the result changes nothing. |
+| `never-reads-result` | empty/error | Negative control — correctly not credited. |
+
+**Gate: not evaluated.** One published server is not a sample. The tooling now
+works end to end against real servers, and the signal is positive, but a
+percentage over N=1 would be the same mistake in a friendlier direction.
+
+### F5 — the metric measured the wrong thing, twice
+
+Two corrections, both caught by data rather than review:
+
+**First**, an absolute height threshold scored the negative control — a view that
+renders nothing on purpose — as "useful" at 178px, because a document's own
+chrome clears any fixed bar. Replaced with a differential: mount with and
+without a replayed result, judge on the change.
+
+**Second**, and less obvious: the differential answers *"did the cached result
+change what was drawn"*, while the gate asks *"does a widget render usefully
+when cold-mounted"*. Those diverge for any widget that renders from its own
+state. `server-basic-react` connects and renders at 669px with no cached result
+and 427px with one — plainly working, and the differential called it a failure.
+
+The verdict is now "handshake completed and content was drawn", with the
+differential kept as a *sub-classification* (`uses-cached-result` vs
+`renders-regardless`) rather than a pass/fail. Both are successes for a
+dashboard; the distinction only says why the widget rendered.
+
+The pattern in both mistakes is the same: a proxy that was easy to measure
+quietly replaced the question that was actually asked. The negative control
+caught the first. A real server caught the second. Neither would have been
+caught by reading the code.
+
+### F5 — the instrument's earlier state, kept for the record
 
 `scripts/compare-f5.mjs` + `test/e2e/measure-f5.ts` point the real host at any
 stdio MCP Apps server, discover its widgets, approve and mount each one, and
@@ -135,26 +177,51 @@ Recording this rather than publishing the number is the point. A percentage over
 a corpus of four, produced by an instrument that contradicts a direct
 measurement, would look like evidence and function as noise.
 
-### F5 — sampling: why the published-server corpus is thin
+### F5 — sampling: RETRACTED, and why the error is the interesting part
 
-An npm survey (`mcp-apps`, `mcp apps ui`, `modelcontextprotocol ui`) returns
-almost no runnable, credential-free MCP Apps servers:
+**An earlier revision of this section claimed the measurement population was
+"approximately zero" — that no runnable, credential-free MCP Apps servers
+existed, and so the ≥70% gate could not be evaluated. That was wrong.**
 
-| Candidate | Excluded because |
+It was based on three npm queries — `mcp-apps`, `mcp apps ui`,
+`modelcontextprotocol ui` — which surface frameworks, view-side bridges and
+credentialed services. The query that finds servers is `mcp app widget`.
+
+There are **19 official example servers** published under
+`@modelcontextprotocol/`, all at 1.7.5 — the same version as the SDK this host
+builds against, by the same authors as the spec:
+
+| Group | Packages |
 |---|---|
-| `sunpeak` | Framework + inspector. Its CLI requires an existing Sunpeak project; no standalone server. |
-| `skybridge` | Framework for building apps, not a server. |
-| `@json-render/mcp` | Library — no `bin`, integrates into a host server. |
-| `@n8n/mcp-apps` | Library of UI resources + helpers for n8n. |
-| `mcp-apps-ui` | Copy-paste HTML components. No server, no MCP dependency. |
-| `@developmentseed/mcp-view` | View-side bridge, not a server. |
-| `@kajidog/mcp-datadog-logs` | Real server with widgets, but requires Datadog credentials. |
-| `@modelcontextprotocol/inspector` | Debugging tool, not a widget-bearing server. |
+| Framework basics | `server-basic-{react,preact,vue,svelte,solid,vanillajs}` |
+| SDK capability tester | `server-debug` |
+| Self-contained visual | `server-threejs`, `server-shadertoy`, `server-video-resource` |
+| Analytics demos | `server-{budget-allocator,cohort-heatmap,customer-segmentation,scenario-modeler}` |
+| Local data | `server-system-monitor`, `server-pdf` |
+| Network-dependent | `server-map`, `server-wiki-explorer` |
+| Excluded by design | `server-transcript` — needs a microphone, which this host withholds (F23) |
 
-So the honest position: the ≥70% gate cannot be evaluated today for want of a
-population, not for want of a tool. When published servers exist, the tool takes
-a command line and prints per-widget verdicts — but its instrument needs the fix
-above first.
+Every one ships a `bin` and depends on `@modelcontextprotocol/ext-apps`.
+Measuring against these is close to measuring against the reference
+implementation of the spec.
+
+#### Why this failure mode is worth recording
+
+The wrong conclusion was **self-sealing**. "No population exists" retires the
+gate, and nothing later contradicts it, because nobody re-runs a search that
+already came back empty. Unlike a wrong number — which the next measurement
+corrects — a wrong *absence* removes the thing that would have caught it.
+
+It also **looked like diligence**. It shipped with a table of eight excluded
+candidates, each with a stated reason. The presentation was more rigorous than
+the evidence, which is precisely what made it convincing.
+
+The generalizable check: when a search returns nothing and the conclusion drawn
+is "therefore nothing exists", the search terms deserve at least as much scrutiny
+as the result. A negative finding should record *what was searched*, so the next
+reader can see the query rather than only the verdict — which is why the failed
+queries are named above.
+
 
 ### F16 — why this one is Critical
 
@@ -355,3 +422,17 @@ the outset.
 The general lesson, worth more than the fix: a test suite built entirely from
 the inside will confirm the parts you built and stay silent about whether they
 add up to anything. At least one test has to enter through the front door.
+
+### F32 — a security rule that would have blocked the whole ecosystem
+
+`servers:add` required https for remote servers. That reads as obviously
+correct, and it would have rejected **every** official MCP Apps example server:
+all 19 serve `http://localhost`.
+
+Loopback traffic does not cross a network where it could be intercepted, so the
+rule that protects remote servers bought nothing here and cost all of them. The
+check now allows `http` for `localhost`, `127.0.0.1` and `[::1]` only.
+
+Worth noting how it was found: not by review, but by trying to run real servers.
+The rule had a test asserting non-https was refused — the test agreed with the
+code and both were wrong about the world.

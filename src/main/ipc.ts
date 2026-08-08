@@ -45,7 +45,15 @@ export function registerHostIpc(getHost: () => Host | null): void {
     if (spec.transport?.kind === 'http') {
       try {
         const url = new URL(spec.transport.url)
-        if (url.protocol !== 'https:') return { ok: false, reason: 'server URLs must be https' }
+        // https everywhere except loopback. Requiring https unconditionally
+        // looked prudent and would have rejected every official MCP Apps
+        // example server -- they all serve http://localhost. Loopback traffic
+        // does not cross a network where it could be intercepted, so the rule
+        // that protects remote servers only costs usability here.
+        const loopback = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]'
+        if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) {
+          return { ok: false, reason: 'remote server URLs must be https (http is allowed for localhost only)' }
+        }
       } catch {
         return { ok: false, reason: 'that is not a valid URL' }
       }
