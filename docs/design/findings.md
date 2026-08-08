@@ -45,8 +45,8 @@ Two clarifications on numbering, so references do not dangle:
 | F4 | Replayed cache presents stale data as live; persists secrets to disk | `[analysis]` | CONFIRMED | pending | `f4-cache-staleness` |
 | F5 | Cold-mounting spec-written apps breaks their init assumptions | `[analysis]` | CONCEDE-UNVERIFIED | pending | measurement gate, not a test — see below |
 | F6 | `ui/intent` is a confused deputy | `[analysis]` | CONFIRMED-VARIANT | pending | `f6-intent-provenance` |
-| F7 | `servers.spec` stdio entry is persistent arbitrary code execution | `[analysis]` | CONFIRMED (Crit) | pending | `f7-spec-tamper` |
-| F8 | Tokens and audit params readable by any same-user process | `[analysis]` | CONFIRMED | pending | `f8-audit-redaction` |
+| F7 | `servers.spec` stdio entry is persistent arbitrary code execution | `[analysis]` | CONFIRMED (Crit) | **fixed** | `f7-spec-tamper` (17 tests) |
+| F8 | Tokens and audit params readable by any same-user process | `[analysis]` | CONFIRMED | partial | keys are vault-only; `f8-audit-redaction` pending |
 | F9 | `tools/list_changed` swaps schemas under a consented widget (TOCTOU) | `[spec]` | CONFIRMED | pending | `f9-tool-schema-pin` |
 | F10 | Notification flood DoSes the host | `[analysis]` | CONFIRMED-VARIANT | pending | `f10-transport-flood` |
 | F11 | Electron misconfig collapses the sandbox story | `[platform]` | CONCEDE-UNVERIFIED → **enforced** | **fixed** | `f11-sandbox-preflight` (17 tests) |
