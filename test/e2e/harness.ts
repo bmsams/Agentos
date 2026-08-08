@@ -18,13 +18,14 @@
  *
  * Run: `npm run test:e2e`. Prints `E2E:` lines and exits non-zero on failure.
  */
-import { app, BrowserWindow, protocol } from 'electron'
+import { app, BrowserWindow, ipcMain, protocol } from 'electron'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { dirname } from 'node:path'
 import { createHost } from '../../src/main/host.js'
+import { registerHostIpc } from '../../src/main/ipc.js'
 import { registerAppProtocol } from '../../src/main/protocol/appProtocol.js'
 import { summarizeCspReport, type CspViolationSummary } from '../../src/main/protocol/cspReport.js'
 import { InMemorySecretVault } from '../../src/main/security/vault.js'
@@ -34,7 +35,6 @@ import {
   recordConfiguredVerdict,
   recordObservedVerdict,
 } from '../../src/main/security/preflight.js'
-import { MountRegistry } from '../../src/main/bridge/mounts.js'
 import type { HostActions } from '../../src/main/bridge/router.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -45,6 +45,9 @@ protocol.registerSchemesAsPrivileged([
 ])
 
 // ---------------------------------------------------------------------------
+
+let mainWindow: BrowserWindow | null = null
+void mainWindow
 
 const failures: string[] = []
 let checks = 0
@@ -105,6 +108,17 @@ async function main(): Promise<void> {
     vaultOverride: new InMemorySecretVault(),
   })
 
+  // Same IPC handlers the application registers -- a parallel copy would drift
+  // exactly where the authority checks live.
+  registerHostIpc(() => host)
+
+  // The real preload reports the renderer's observed hardening state; without a
+  // handler the verdict never lands and app:// serving stays (correctly) shut.
+  ipcMain.handle('host:hardening-report', (_e, observed) => {
+    recordObservedVerdict(evaluateObservedRenderer(observed as never))
+    return { ok: true }
+  })
+
   // Summarized through the same function production uses, so the harness
   // exercises the real code path rather than a parallel one.
   const cspViolations: CspViolationSummary[] = []
@@ -155,61 +169,101 @@ async function main(): Promise<void> {
 
   host.store.grant(widget.id, 'tool', 'refresh')
 
-  // --- Part 3: mount it in a real sandboxed iframe -------------------------
-  const harnessPage = join(userData, 'harness.html')
-  writeFileSync(
-    harnessPage,
-    `<!doctype html><meta charset="utf-8"><title>e2e</title>
-     <iframe id="w" src="app://widget/${widget.htmlHash}" sandbox="allow-scripts"
-             style="width:600px;height:400px"></iframe>`,
-  )
-
+  // --- Part 3: mount through the REAL renderer -----------------------------
+  //
+  // Earlier revisions framed the widget from a scratch HTML page and drove the
+  // router directly. That proved the decisions but never ran WidgetFrame or
+  // widgetBridge, so ~200 lines of security-relevant renderer code had never
+  // executed. This loads the built renderer with the real preload and clicks
+  // the real Mount button.
   const win = new BrowserWindow({
     show: false,
-    width: 800,
-    height: 600,
+    width: 1200,
+    height: 900,
     webPreferences: {
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
       nodeIntegrationInSubFrames: false,
       webSecurity: true,
+      preload: join(PROJECT_ROOT, 'out/preload/index.js'),
     },
   })
 
-  // Capture console output from the widget frame.
-  //
   // Not every control announces itself via a CSP report. A sandboxed frame
   // without `allow-forms` has its form submission refused by the sandbox before
-  // `form-action` is ever consulted, and that refusal is logged rather than
-  // reported. Watching the console is how we observe the layer that actually
-  // fired, instead of assuming the layer we happened to write a test for.
+  // `form-action` is consulted, and that refusal is logged rather than
+  // reported. Watching the console observes the layer that actually fired.
   const consoleMessages: string[] = []
-  win.webContents.on(
-    'console-message',
-    (...args: unknown[]) => {
-      // Electron changed this signature across versions: older builds pass
-      // (event, level, message, ...), newer ones pass (event, details).
-      const details = args[1] as { message?: string } | string | undefined
-      const message =
-        typeof details === 'object' && details !== null && typeof details.message === 'string'
-          ? details.message
-          : typeof args[2] === 'string'
-            ? args[2]
-            : String(details ?? '')
-      consoleMessages.push(message)
-    },
+  win.webContents.on('console-message', (...args: unknown[]) => {
+    const details = args[1] as { message?: string } | string | undefined
+    const message =
+      typeof details === 'object' && details !== null && typeof details.message === 'string'
+        ? details.message
+        : typeof args[2] === 'string'
+          ? args[2]
+          : String(details ?? '')
+    consoleMessages.push(message)
+  })
+
+  mainWindow = win
+  await win.loadFile(join(PROJECT_ROOT, 'out/renderer/index.html'))
+  await wait(1500)
+
+  // Prime the cold-mount cache by invoking the tool once, the way a scheduler
+  // eventually will. Without this there is nothing to replay at handshake.
+  host.results.put(widget.id, {
+    toolName: 'get_weather',
+    arguments: { city: 'Evansville' },
+    result: { content: [{ type: 'text', text: '18C in Evansville' }] },
+  })
+
+  const mountedOk = (await win.webContents.executeJavaScript(`
+    (async () => {
+      const buttons = [...document.querySelectorAll('button')]
+      const mount = buttons.find((b) => b.textContent.trim() === 'Mount' && !b.disabled)
+      if (!mount) return 'no enabled Mount button'
+      mount.click()
+      return 'clicked'
+    })()
+  `)) as string
+  check('the shell offers an enabled Mount button for an approved widget', mountedOk === 'clicked', mountedOk)
+
+  // Give the iframe time to load, hand over the bridge, complete ui/initialize
+  // and run its probes.
+  await wait(6000)
+
+  const frameCount = (await win.webContents.executeJavaScript(
+    `document.querySelectorAll('iframe[src^="app://widget/"]').length`,
+  )) as number
+  check('WidgetFrame rendered an app:// iframe', frameCount === 1, `frames=${frameCount}`)
+
+  // --- Part 4: what the view reported through the granted tool -------------
+  const probes = await readProbes(session)
+  if (probes.length === 0) {
+    // The handshake produces no probes when it fails, and the reason is almost
+    // always in the widget's console rather than anywhere we can assert on.
+    for (const m of consoleMessages.slice(0, 25)) console.log(`E2E: console | ${m.slice(0, 200)}`)
+  }
+  const probe = (key: string): string | undefined =>
+    probes.find((p) => p.startsWith(`${key}=`))?.slice(key.length + 1)
+
+  check('ui/initialize completed — the view is talking to AppBridge', probes.length > 0, JSON.stringify(probes))
+  check(
+    'F5: the synthesized cold-mount result reached the view',
+    probe('coldMount') === 'received',
+    `coldMount=${probe('coldMount')}`,
   )
-
-  // Stand in for the preload's report; this window has no preload of its own.
-  recordObservedVerdict(
-    evaluateObservedRenderer({ sandboxed: true, contextIsolated: true, nodeReachable: false }),
+  check('a granted tool call round-trips to the view', probe('grantedCall') === 'ok', `grantedCall=${probe('grantedCall')}`)
+  check(
+    'an ungranted tool is refused, and the view sees the error',
+    probe('ungrantedCall') === 'refused',
+    `ungrantedCall=${probe('ungrantedCall')}`,
   )
+  check('a withheld capability is not advertised at handshake', probe('advertisedOpenLinks') === 'no')
+  check('server tool proxying IS advertised', probe('advertisedServerTools') === 'yes')
 
-  await win.loadFile(harnessPage)
-  // Let the widget run its probes and the engine deliver violation reports.
-  await wait(3000)
-
+  // --- Part 5: CSP still enforced on the live document ---------------------
   const served = host.store.getApprovedWidgetByHash(widget.htmlHash)
   check('app:// serves the approved bytes', served !== null)
 
@@ -219,46 +273,31 @@ async function main(): Promise<void> {
     directives.some((d) => d.startsWith('connect-src')),
     `violations=${JSON.stringify(directives)}`,
   )
-  // F17 live. The header carries `form-action 'none'` (asserted by unit tests),
-  // but in practice the sandbox refuses the submission first and logs rather
-  // than reporting it. Either layer blocking is a pass; what must never happen
-  // is the POST reaching the network.
   const formBlocked = consoleMessages.some(
     (m) => /form submission/i.test(m) && /sandbox|form-action|Content Security Policy/i.test(m),
   )
   check(
     'F17 live: form POST to an unapproved origin is blocked',
     formBlocked || directives.some((d) => d.startsWith('form-action')),
-    `console=${JSON.stringify(consoleMessages.slice(0, 4))}`,
+    `console=${JSON.stringify(consoleMessages.slice(0, 3))}`,
   )
   check(
     'F17: the header still carries form-action, so the sandbox is not the only lock',
-    // Read the policy the engine reported back to us, not the one we intended.
-    cspViolations.length > 0 && rawPolicies.some((p) => p.includes("form-action 'none'")),
+    rawPolicies.some((p) => p.includes("form-action 'none'")),
   )
   check(
     'violation reports carry an origin, not a full attacker-chosen URL',
     cspViolations.every((v) => !String(v.blockedOrigin ?? '').includes('?')),
   )
 
-  // --- Part 4: bridge gates against a real session -------------------------
-  const mounts = host.mounts as MountRegistry
-  const token = mounts.mount({
+  // --- Part 6: router gates, against a real session ------------------------
+  const token = host.mounts.mount({
     widgetId: widget.id,
     serverId: benign.id,
     tools: new Set(['refresh']),
     capabilities: new Set(),
     permissions: new Set(),
   })
-
-  const granted = await host.router.handle(token, { method: 'tools/call', params: { name: 'refresh' } })
-  check('a granted, app-visible tool is allowed', granted.ok, JSON.stringify(granted))
-
-  const ungranted = await host.router.handle(token, {
-    method: 'tools/call',
-    params: { name: 'delete_everything' },
-  })
-  check('an ungranted tool is refused', !ungranted.ok)
 
   const subscribe = await host.router.handle(token, { method: 'resources/subscribe', params: {} })
   check('F21 live: resources/subscribe is refused', !subscribe.ok)
@@ -270,7 +309,6 @@ async function main(): Promise<void> {
   check('F20 live: open-link without the capability grant is refused', !noCapability.ok)
   check('and no link was opened', actions.openedLinks.length === 0)
 
-  // Grant it, then confirm the confirmation is actually required.
   host.store.grant(widget.id, 'capability', 'openLinks')
   const withCapability = await host.router.handle(token, {
     method: 'ui/open-link',
@@ -282,8 +320,8 @@ async function main(): Promise<void> {
   const badToken = await host.router.handle('not-a-real-token', { method: 'ping' })
   check('an unknown mount token is refused', !badToken.ok)
 
-  // --- Part 5: the audit log recorded all of it ---------------------------
-  const audit = host.store.recentAudit(200)
+  // --- Part 7: audit --------------------------------------------------------
+  const audit = host.store.recentAudit(400)
   check('denials are audited, not just successes', audit.some((e) => e.outcome === 'denied'))
   check(
     'audit params carry no values',
@@ -293,6 +331,18 @@ async function main(): Promise<void> {
   await host.sessions.closeAll()
   win.destroy()
   finish()
+}
+
+/** Read what the view reported, over the harness's own session. */
+async function readProbes(session: { client: { callTool(a: unknown): Promise<unknown> } }): Promise<string[]> {
+  try {
+    const result = (await session.client.callTool({ name: 'get_probe_results', arguments: {} })) as {
+      content?: Array<{ text?: string }>
+    }
+    return JSON.parse(result.content?.[0]?.text ?? '[]') as string[]
+  } catch {
+    return []
+  }
 }
 
 function finish(): void {

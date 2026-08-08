@@ -35,6 +35,7 @@ import { redactParams } from '../audit/redact.js'
 import type { MountRegistry, MountRecord } from './mounts.js'
 import type { Store } from '../store/db.js'
 import type { SessionManager } from '../mcp/sessionManager.js'
+import type { ResultCache } from '../resultCache.js'
 
 export interface BridgeFrame {
   method: string
@@ -70,6 +71,7 @@ export class BridgeRouter {
   readonly #store: Store
   readonly #actions: HostActions
   readonly #bucket: TokenBucket
+  readonly #results: ResultCache | undefined
 
   constructor(
     mounts: MountRegistry,
@@ -77,12 +79,14 @@ export class BridgeRouter {
     store: Store,
     actions: HostActions,
     bucket = new TokenBucket(),
+    results?: ResultCache,
   ) {
     this.#mounts = mounts
     this.#sessions = sessions
     this.#store = store
     this.#actions = actions
     this.#bucket = bucket
+    this.#results = results
   }
 
   async handle(token: unknown, frame: unknown): Promise<BridgeResult> {
@@ -226,7 +230,17 @@ export class BridgeRouter {
     })
     if (!decision.allow) return this.#deny(mount, method, params, decision.reason, decision.code)
 
-    const result = await session.client.callTool(params as { name: string; arguments?: Record<string, unknown> })
+    const call = params as { name: string; arguments?: Record<string, unknown> }
+    const result = await session.client.callTool(call)
+
+    // Remember the latest successful call so a remount can render immediately
+    // (F5). In memory only -- the persistent, encrypted cache is P5 (F4).
+    this.#results?.put(mount.widgetId, {
+      toolName: name,
+      arguments: call.arguments ?? {},
+      result,
+    })
+
     return this.#ok(mount, method, params, result)
   }
 

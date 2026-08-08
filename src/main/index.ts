@@ -23,6 +23,7 @@ import {
 import { registerAppProtocol } from './protocol/appProtocol.js'
 import { summarizeCspReport } from './protocol/cspReport.js'
 import { createHost, type Host } from './host.js'
+import { registerHostIpc } from './ipc.js'
 import type { HostActions } from './bridge/router.js'
 import type { MountRecord } from './bridge/mounts.js'
 
@@ -196,31 +197,6 @@ function createHostActions(getWindow: () => BrowserWindow | null): HostActions {
 
 let host: Host | null = null
 
-/**
- * IPC surface. Every handler that touches a widget goes through the router,
- * which re-resolves the mount token — the renderer's word for who it is is
- * never taken.
- */
-function registerIpc(getWindow: () => BrowserWindow | null): void {
-  ipcMain.handle('bridge:request', async (_event, token: unknown, frame: unknown) => {
-    if (!host) return { ok: false, error: { code: -32603, message: 'host not ready' } }
-    return host.router.handle(token, frame)
-  })
-
-  ipcMain.handle('servers:list', () => {
-    if (!host) return { servers: [], vaultUnavailableReason: 'host not ready' }
-    return {
-      servers: host.store.listServers(),
-      vaultUnavailableReason: host.vaultUnavailableReason,
-    }
-  })
-
-  ipcMain.handle('dashboard:list', () => {
-    void getWindow()
-    return { dashboards: [] }
-  })
-}
-
 app.whenReady().then(() => {
   assertConfiguredHardening()
   registerHardeningReportChannel()
@@ -252,7 +228,7 @@ app.whenReady().then(() => {
     })
   })
 
-  registerIpc(getWindow)
+  registerHostIpc(() => host)
 
   const win = createDashboardWindow()
   mainWindow = win

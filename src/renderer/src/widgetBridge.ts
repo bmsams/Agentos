@@ -61,6 +61,22 @@ export interface MountedBridge {
 }
 
 /**
+ * A cached tool result replayed into a widget at mount (F5).
+ *
+ * The dashboard inverts the MCP Apps lifecycle: chat hosts render a view after
+ * a tool result exists, but a dashboard needs the view up before the user has
+ * invoked anything. Cold mount synthesizes the pair a view would normally
+ * receive.
+ */
+export interface ColdMountPayload {
+  toolName: string
+  arguments?: Record<string, unknown>
+  result: unknown
+  /** When the cached result was produced, so the view can show staleness. */
+  ts?: number
+}
+
+/**
  * Attach a bridge to a loaded widget iframe.
  *
  * @param capabilities the host capabilities for *this* widget, derived from its
@@ -71,6 +87,7 @@ export async function attachBridge(
   iframe: HTMLIFrameElement,
   token: string,
   capabilities: Record<string, unknown>,
+  coldMount?: ColdMountPayload,
 ): Promise<MountedBridge> {
   const view = iframe.contentWindow
   if (!view) throw new Error('iframe has no content window')
@@ -96,6 +113,21 @@ export async function attachBridge(
   bridge.onloggingmessage = (params) => {
     // Counted against the widget's rate budget in main, then dropped (F10/F12).
     void forward(token, 'notifications/message', params).catch(() => undefined)
+  }
+
+  if (coldMount) {
+    // Ordering is the whole of this (F5).
+    //
+    // `toolresult` is one of the SDK's ONE_SHOT_EVENTS, and it warns that a
+    // handler registered after the handshake "may have already missed" the
+    // notification. So the synthesized pair must go out *after* the view sends
+    // `ui/notifications/initialized`, never at transport-connect — sending it
+    // eagerly would drop it for every view that follows the SDK's own guidance
+    // to register handlers before connect().
+    bridge.oninitialized = () => {
+      bridge.sendToolInput({ arguments: coldMount.arguments ?? {} })
+      bridge.sendToolResult(coldMount.result as never)
+    }
   }
 
   // Both arguments are the view window: the target to post to, and the source

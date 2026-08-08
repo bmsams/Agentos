@@ -66,6 +66,8 @@ Two clarifications on numbering, so references do not dangle:
 | **F25** | **`ui/download-file` fetches host-side, outside the iframe CSP** | `[spec]` | **CONFIRMED (High)** | **fixed** (links refused) | in `f18-f25-bridge-policy` |
 | **F26** | **A host cannot detect UI support from server capabilities** | `[spec]` | **CONFIRMED (Low)** | **fixed** | `e2e/harness` asserts discovery, not capability |
 | **F27** | **`csp` and `permissions` live on the resource, not the tool** | `[spec]` | **CONFIRMED (Med)** | **fixed** | `widgetRegistry` reads resource `_meta` |
+| **F28** | **Attaching the host bridge on iframe `load` loses the handshake** | `[platform]` | **CONFIRMED (High)** | **fixed** | `e2e/harness` — `ui/initialize` completes |
+| **F29** | **A widget can be mounted without an approval row** | `[analysis]` | **CONFIRMED (High)** | **fixed** | `f28-mount-requires-approval` (14 tests) |
 
 ---
 
@@ -89,7 +91,17 @@ Whether real published servers tolerate that is an empirical question.
 
 Record the measured number here before P5 begins. Do not proceed on impression.
 
-**Measured:** _not yet run._
+**Mechanism: verified.** A fixture view built on the real ext-apps `App` class
+receives the synthesized `tool-input`/`tool-result` pair at handshake and renders
+from it (`e2e/harness`, check "F5: the synthesized cold-mount result reached the
+view"). So the lifecycle inversion is mechanically sound — this was the part that
+could have been fatal to the whole design.
+
+**Ecosystem: still unmeasured.** Whether *published* servers' views tolerate it
+is a separate question, and the one the ≥70% gate is about. See the sampling
+note below.
+
+**Measured against published servers:** _not yet run._
 
 ### F16 — why this one is Critical
 
@@ -208,3 +220,33 @@ sandbox directive carries no `allow-forms`. The test observes the console for th
 sandbox refusal and separately asserts the header, so removing either lock fails
 a check. Worth recording because "no violation report arrived" reads like the
 control is missing when it means the opposite.
+
+### F28 — the host must be listening before the widget loads
+
+The first end-to-end run showed the widget posting `ui/initialize` and nothing
+answering. `WidgetFrame` attached the bridge on the iframe's `load` event, but a
+widget's script runs *during parsing* and calls `app.connect()` immediately —
+so the handshake request went out before the host installed its listener, and
+`postMessage` does not buffer.
+
+The failure mode is nasty: no error on either side, no CSP violation, no
+rejected promise. The widget simply hangs, and the host has nothing to log. It
+would have looked like "some widgets don't work".
+
+Fix: attach when the iframe element exists, before navigation. `contentWindow`
+is a WindowProxy whose identity is stable across the iframe's navigation, so the
+transport's `event.source` filter still matches once `app://` has loaded.
+
+This is a host-implementation finding rather than a spec one, and it is the
+clearest argument in the register for exercising code rather than typechecking
+it: the bridge had been written, reviewed and shipped in a green build while
+being incapable of completing a single handshake.
+
+### F29 — mounting had no approval check
+
+`mountWidget` is the only path to a mount token. Before this it did not consult
+`widget_approvals` at all, so once the consent sheet existed it would have been
+decorative — the same shape as F11 ("a control you can skip is not a control").
+Now a widget with no approval row cannot be mounted by any path, and the check
+sits in a named function with its own tests rather than inside an IPC handler,
+where the next handler someone adds would bypass it.

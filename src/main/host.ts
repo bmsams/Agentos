@@ -15,6 +15,7 @@ import { SessionManager } from './mcp/sessionManager.js'
 import { WidgetRegistry } from './registry/widgetRegistry.js'
 import { MountRegistry } from './bridge/mounts.js'
 import { BridgeRouter, type HostActions } from './bridge/router.js'
+import { ResultCache } from './resultCache.js'
 import { createVault, type SafeStorageLike } from './security/electronVault.js'
 import { InMemorySecretVault, type SecretVault } from './security/vault.js'
 
@@ -24,6 +25,7 @@ export interface Host {
   registry: WidgetRegistry
   mounts: MountRegistry
   router: BridgeRouter
+  results: ResultCache
   /**
    * Null when no OS keychain is available. Nothing that persists a secret runs
    * in that state, and the UI is expected to say so.
@@ -67,7 +69,8 @@ export function createHost(options: CreateHostOptions): Host {
   const sessions = new SessionManager(store)
   const registry = new WidgetRegistry(store)
   const mounts = new MountRegistry()
-  const router = new BridgeRouter(mounts, sessions, store, options.actions)
+  const results = new ResultCache()
+  const router = new BridgeRouter(mounts, sessions, store, options.actions, undefined, results)
 
   // A session that dies must not leave mounts able to name it.
   const originalDisconnect = sessions.disconnect.bind(sessions)
@@ -76,5 +79,5 @@ export function createHost(options: CreateHostOptions): Host {
     await originalDisconnect(serverId)
   }
 
-  return { store, sessions, registry, mounts, router, vaultUnavailableReason }
+  return { store, sessions, registry, mounts, router, results, vaultUnavailableReason }
 }

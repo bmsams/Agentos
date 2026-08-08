@@ -16,7 +16,7 @@
  */
 import { useEffect, useRef } from 'react'
 import { buildAllowAttribute } from '@modelcontextprotocol/ext-apps/app-bridge'
-import { attachBridge, type MountedBridge } from './widgetBridge.js'
+import { attachBridge, type ColdMountPayload, type MountedBridge } from './widgetBridge.js'
 
 export interface WidgetFrameProps {
   /** Opaque, main-minted. The renderer cannot construct or inspect it. */
@@ -27,6 +27,8 @@ export interface WidgetFrameProps {
   /** Only the permissions the user granted (F23). */
   permissions?: { camera?: object; microphone?: object; geolocation?: object; clipboardWrite?: object }
   title: string
+  /** Cached result replayed at handshake so the widget renders on mount (F5). */
+  coldMount?: ColdMountPayload
   onError?: (error: unknown) => void
 }
 
@@ -36,6 +38,7 @@ export function WidgetFrame({
   capabilities,
   permissions,
   title,
+  coldMount,
   onError,
 }: WidgetFrameProps): React.JSX.Element {
   const ref = useRef<HTMLIFrameElement>(null)
@@ -47,23 +50,30 @@ export function WidgetFrame({
 
     let cancelled = false
 
-    const onLoad = (): void => {
-      attachBridge(iframe, mountToken, capabilities)
-        .then((bridge) => {
-          if (cancelled) return void bridge.close()
-          mounted.current = bridge
-        })
-        .catch((error: unknown) => onError?.(error))
-    }
+    // Attach *before* the document loads, not on the `load` event.
+    //
+    // A widget's script runs during parsing and calls `app.connect()`, which
+    // posts `ui/initialize` immediately. `load` fires after that, so a host
+    // that waits for it installs its listener too late — postMessage does not
+    // buffer, the handshake request is simply lost, and the widget hangs
+    // forever with no error anywhere. This cost the first end-to-end run.
+    //
+    // Attaching now is safe because `contentWindow` is a WindowProxy whose
+    // identity is stable across the iframe's navigation, so the transport's
+    // `event.source` filter still matches once app:// has loaded.
+    attachBridge(iframe, mountToken, capabilities, coldMount)
+      .then((bridge) => {
+        if (cancelled) return void bridge.close()
+        mounted.current = bridge
+      })
+      .catch((error: unknown) => onError?.(error))
 
-    iframe.addEventListener('load', onLoad)
     return () => {
       cancelled = true
-      iframe.removeEventListener('load', onLoad)
       void mounted.current?.close()
       mounted.current = null
     }
-  }, [mountToken, approvedHtmlHash, capabilities, onError])
+  }, [mountToken, approvedHtmlHash, capabilities, coldMount, onError])
 
   return (
     <iframe

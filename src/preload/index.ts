@@ -59,9 +59,26 @@ const api = {
     return ipcRenderer.invoke('bridge:request', token, frame)
   },
 
+  servers: {
+    list: (): Promise<unknown> => ipcRenderer.invoke('servers:list'),
+    add: (spec: unknown): Promise<unknown> => ipcRenderer.invoke('servers:add', spec),
+    discover: (serverId: string): Promise<unknown> => ipcRenderer.invoke('servers:discover', serverId),
+  },
+
+  widgets: {
+    list: (): Promise<unknown> => ipcRenderer.invoke('widgets:list'),
+    /**
+     * Ask main to mount a widget.
+     *
+     * Main refuses anything without an approval row, and mints the token
+     * itself — so this is a request, not an assertion of permission.
+     */
+    mount: (widgetId: string): Promise<unknown> => ipcRenderer.invoke('widgets:mount', widgetId),
+    unmount: (token: string): Promise<unknown> => ipcRenderer.invoke('widgets:unmount', token),
+  },
+
   dashboard: {
     list: (): Promise<unknown> => ipcRenderer.invoke('dashboard:list'),
-    listServers: (): Promise<unknown> => ipcRenderer.invoke('servers:list'),
   },
 } as const
 

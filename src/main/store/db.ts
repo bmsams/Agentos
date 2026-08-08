@@ -241,6 +241,12 @@ export class Store {
       )
   }
 
+  listWidgetsForServer(serverId: string): Array<Record<string, unknown>> {
+    return this.#db
+      .prepare('SELECT * FROM widget_descriptors WHERE server_id = ? AND revoked = 0 ORDER BY tool_name')
+      .all(serverId) as Array<Record<string, unknown>>
+  }
+
   getWidget(id: string): Record<string, unknown> | null {
     return (
       (this.#db.prepare('SELECT * FROM widget_descriptors WHERE id = ?').get(id) as
